@@ -32,6 +32,13 @@ function today(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMon
 /* ───────── data layer ───────── */
 const sb = (!DEMO && window.supabase) ? window.supabase.createClient(SB_URL, SB_KEY, {auth:{persistSession:true, detectSessionInUrl:true}}) : null;
 
+async function waitLive(url, tries=40){ // GitHub Pages takes about a minute to publish a new file
+  for(let i=0;i<tries;i++){
+    const ok=await new Promise(r=>{ const im=new Image(); im.onload=()=>r(true); im.onerror=()=>r(false); im.src=url+'?t='+Date.now(); });
+    if(ok) return; await new Promise(r=>setTimeout(r,4000));
+  }
+  throw new Error('GitHub is slow to publish the picture. Try again in a minute.');
+}
 async function fetchAll(q){ // page through Supabase's 1000-row cap
   let out=[], from=0, size=1000;
   for(;;){
@@ -86,11 +93,12 @@ const live = {
   async logCampaign(c){ const {error}=await sb.from('campaigns').insert(c); if(error) throw error; },
   async picks(repId){ const {data,error}=await sb.from('inbox_picks').select('*').eq('rep_id',repId); if(error) throw error; return data; },
   async savePicks(rows){ if(!rows.length) return; const {error}=await sb.from('inbox_picks').upsert(rows); if(error) throw error; },
-  async uploadImage(repId, blob, ext){
-    const path=`${repId}/${Date.now()}.${ext}`;
-    const {error}=await sb.storage.from('mail-images').upload(path, blob, {contentType: ext==='png'?'image/png':'image/jpeg', upsert:false});
-    if(error) throw error;
-    return sb.storage.from('mail-images').getPublicUrl(path).data.publicUrl;
+  async uploadImage(repId, blob, ext){ // pictures live in the public GitHub repo sbp-mail-images, not Supabase
+    const data=await new Promise((res,rej)=>{ const fr=new FileReader(); fr.onload=()=>res(fr.result); fr.onerror=rej; fr.readAsDataURL(blob); });
+    const {data:out,error}=await sb.functions.invoke('upload-image',{body:{data,ext}});
+    if(error){ let msg=error.message; try{ const j=await error.context.json(); msg=j.error||msg; }catch(e){} throw new Error(msg); }
+    await waitLive(out.url);
+    return out.url;
   },
   async uploadFile(repId, file){
     const safe=file.name.replace(/[^\w.\- ]+/g,'_');
@@ -636,7 +644,7 @@ function setupEditor(){
     changed(); };
   $('tb-color').oninput=e=>{ restore(); document.execCommand('foreColor',false,e.target.value); changed(); };
   $('cp-img').onchange=async e=>{ const f=e.target.files[0]; e.target.value=''; if(!f) return;
-    toast('Uploading picture...');
+    toast('Uploading picture. It takes about a minute to go live.',6000);
     try{ const url=await uploadCompressed(f); restore();
       document.execCommand('insertHTML',false,`<img src="${url}" width="600" style="width:600px;max-width:100%;height:auto;border:0" alt="">`);
       changed(); toast('Picture added. Click it to resize.'); }
@@ -715,7 +723,7 @@ async function uploadCompressed(file){
   const x=c.getContext('2d'); const png=/png$/i.test(file.type) && file.size<400000;
   if(!png){ x.fillStyle='#fff'; x.fillRect(0,0,c.width,c.height); }
   x.drawImage(img,0,0,c.width,c.height);
-  const blob=await new Promise(r=>c.toBlob(r, png?'image/png':'image/jpeg', 0.82));
+  const blob=await new Promise(r=>c.toBlob(r, png?'image/png':'image/jpeg', 0.75));
   return await db.uploadImage(S.me.id, blob, png?'png':'jpg');
 }
 
