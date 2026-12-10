@@ -541,7 +541,9 @@ async function renderCompose(){
       <div class="small muted" style="margin-top:6px">Contacts with no email or not Active are left out.</div>
     </div>
     <div class="card"><h3 class="row">2. Write the email <span class="small muted" style="font-weight:400">Saved on this device as you type</span><button class="btn sm" id="cp-new" style="margin-left:auto">New email</button></h3>
-      <label class="f">Subject</label><input type="text" id="cp-subj" value="${esc(C.subject)}" placeholder="e.g. December pricing for {{Company}}">
+      <label class="f">Subject</label>
+      <div class="row" style="flex-wrap:nowrap"><input type="text" id="cp-subj" class="grow" value="${esc(C.subject)}" placeholder="e.g. December pricing for {{Company}}">
+        <span class="row" id="subj-mf" style="flex-wrap:nowrap;gap:4px">${MERGE.map(([l,t])=>`<button class="btn sm" data-merge="${t}" style="color:var(--blue)">+ ${l}</button>`).join('')}</span></div>
       <label class="f">Body</label>
       <div class="toolbar" id="tb">
         <select id="tb-font" title="Font">${FONTS.map(f=>`<option value="${f}">${f.split(',')[0]}</option>`).join('')}</select>
@@ -587,6 +589,11 @@ async function renderCompose(){
     if(e.target.checked){ C.off.delete(em); if(!inRegion(b)) C.extra.add(em); } else { C.off.add(em); C.extra.delete(em); }
     const n=inboxes.filter(inboxOn).length; $('cp-count').textContent=n; drawChecks(); storeDraft(); };
   $('cp-subj').oninput=e=>{ C.subject=e.target.value; drawChecks(); storeDraft(); };
+  $('subj-mf').addEventListener('mousedown',e=>e.preventDefault());
+  $('subj-mf').onclick=e=>{ const b=e.target.closest('[data-merge]'); if(!b) return; const inp=$('cp-subj');
+    const st=inp.selectionStart??inp.value.length, en=inp.selectionEnd??st, t=b.dataset.merge;
+    inp.value=inp.value.slice(0,st)+t+inp.value.slice(en); inp.focus(); inp.setSelectionRange(st+t.length,st+t.length);
+    C.subject=inp.value; drawChecks(); storeDraft(); };
   $('cp-new').onclick=()=>{ if(confirm('Clear this email and start a new one?')) clearDraft(); };
   setupEditor();
   $('cp-gen').onclick=generate;
