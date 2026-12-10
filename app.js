@@ -829,6 +829,8 @@ property theBody : ${asStr(body)}
 -- attachments: {file name, download link}. Links stop working ${FILE_DAYS} days after this file was made.
 set fileList to {${files.map(f=>'{'+asStr(f.name)+', '+asStr(f.url)+'}').join(', ')}}
 property gapSeconds : ${SEND_GAP_SECONDS}
+property lockPath : "/tmp/sbp-mail-sending.lock"
+property staleSeconds : 180
 
 -- each: {first (html), last (html), company (html), email, display name, first, last, company}
 set recips to {${data.join(', ')}}
@@ -868,6 +870,30 @@ on makeMsg(r, theFiles)
 	end tell
 	return m
 end makeMsg
+
+-- one send at a time per Mac, so Outlook never goes over about 20 emails a minute
+on tryLock(label)
+	try
+		do shell script "mkdir " & quoted form of lockPath & " && printf %s " & quoted form of label & " > " & quoted form of (lockPath & "/label")
+		return true
+	on error
+		return false
+	end try
+end tryLock
+
+on lockAge()
+	try
+		return (do shell script "echo $(( $(date +%s) - $(stat -f %m " & quoted form of lockPath & ") ))") as integer
+	on error
+		return -1
+	end try
+end lockAge
+
+on releaseLock()
+	try
+		do shell script "rm -rf " & quoted form of lockPath
+	end try
+end releaseLock
 
 on removeMsgs(msgList)
 	repeat with m in msgList
@@ -922,12 +948,30 @@ on error number -128
 end try
 my removeMsgs(testMsgs)
 
+-- wait for any other send on this Mac to finish
+repeat
+	if my tryLock(theSubject) then exit repeat
+	set age to my lockAge()
+	if age > staleSeconds then
+		my releaseLock() -- the other send stopped without cleaning up
+	else if age >= 0 then
+		set other to do shell script "cat " & quoted form of (lockPath & "/label") & " 2>/dev/null || echo another send"
+		try
+			display dialog "Waiting for this send to finish first:" & return & "  " & other & return & return & "Yours (" & theSubject & ") starts on its own right after. You can leave this open." buttons {"Cancel my send", "Keep waiting"} default button "Keep waiting" cancel button "Cancel my send" giving up after 20 with title "SBP Mail Toolkit"
+		on error number -128
+			display dialog "Cancelled. Nothing was sent." buttons {"OK"} default button "OK" with title "SBP Mail Toolkit"
+			return
+		end try
+	end if
+end repeat
+
 -- send
 set sentCount to 0
 set failed to {}
 with timeout of 14400 seconds
 	repeat with r in recips
 		try
+			do shell script "touch " & quoted form of lockPath
 			set m to my makeMsg(contents of r, theFiles)
 			tell application "Microsoft Outlook" to send m
 			set sentCount to sentCount + 1
@@ -937,6 +981,7 @@ with timeout of 14400 seconds
 		delay gapSeconds
 	end repeat
 end timeout
+my releaseLock()
 
 set msgText to (sentCount as text) & " of " & total & " emails sent."
 if (count of failed) > 0 then
