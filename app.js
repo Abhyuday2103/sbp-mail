@@ -629,9 +629,6 @@ function setupEditor(){
     ed.focus({preventScroll:true}); if(savedRange){ sel.removeAllRanges(); sel.addRange(savedRange); } };
   const changed=()=>{ C.html=ed.innerHTML; drawChecks(); drawSize(); storeDraft(); };
   ed.addEventListener('input',changed);
-  ed.addEventListener('keydown',e=>{ // Tab makes a sub-bullet, Shift+Tab moves it back
-    if(e.key!=='Tab') return; const li=listItemAtCaret(ed); if(!li) return;
-    e.preventDefault(); nestListItem(ed,!e.shiftKey); changed(); });
   ed.addEventListener('paste',e=>{ e.preventDefault(); const t=(e.clipboardData||window.clipboardData).getData('text/plain');
     document.execCommand('insertHTML',false,esc(t).replace(/\r?\n/g,'<br>')); });
   const tb=$('tb');
