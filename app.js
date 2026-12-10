@@ -146,7 +146,7 @@ const db = DEMO ? demo : live;
 
 /* ───────── state ───────── */
 const S = { user:null, me:null, tab:'lists', viewOwner:null, cos:[], open:{}, q:'', region:'', profiles:[],
-  compose:{ sel:new Set(), region:'', q:'', subject:'', html:'', attach:false, fallback:'', inboxPick:{}, lastPicks:{} } };
+  compose:{ regions:new Set(), off:new Set(), extra:new Set(), showList:false, q:'', subject:'', html:'', attach:false, fallback:'', inboxPick:{}, lastPicks:{} } };
 
 /* ───────── boot ───────── */
 async function boot(){
@@ -462,19 +462,23 @@ const MERGE=[['First','{{First}}'],['Last','{{Last}}'],['Company','{{Company}}']
 async function renderCompose(){
   if(readOnly()){ S.viewOwner=S.me.id; await loadCompanies(); }
   const C=S.compose;
-  const ks=allContacts().filter(k=>k.email && (!k.status||k.status==='Active'));
-  const regions=regionsOf(ks), q=lc(C.q);
-  const shown=ks.filter(k=>(!C.region||k.region===C.region) && (!q||lc(k._co.name).includes(q)||lc(fullName(k)).includes(q)||lc(k.email).includes(q)));
+  const inboxes=sendableInboxes(), regions=[...new Set(inboxes.flatMap(b=>b.regions))].sort();
+  const hasNoRegion=inboxes.some(b=>!b.regions.length);
+  const chosen=inboxes.filter(b=>inboxOn(b)), nShared=chosen.filter(b=>b.people.length>1).length;
+  const q=lc(C.q);
+  const listed=inboxes.filter(b=> q ? (lc(b.co).includes(q)||lc(b.email).includes(q)||b.people.some(k=>lc(fullName(k)).includes(q))) : (inRegion(b)||C.extra.has(b.email)));
+  const chip=(key,label)=>`<button class="btn sm ${C.regions.has(key)?'pri':''}" data-region="${esc(key)}">${esc(label)}</button>`;
   $('panel').innerHTML=`
     <div class="card"><h3>1. Who gets it</h3>
-      <div class="row" style="margin-bottom:8px">
-        <input type="text" id="cp-q" class="grow" placeholder="Filter by company, name or email" value="${esc(C.q)}">
-        <select id="cp-region" style="max-width:180px"><option value="">All regions</option>${regions.map(r=>`<option ${r===C.region?'selected':''}>${esc(r)}</option>`).join('')}</select>
-        <button class="btn sm" id="cp-all">Select shown</button><button class="btn sm" id="cp-none">Clear</button>
-      </div>
-      <div class="pick" id="cp-pick">${shown.map(k=>`<label class="pr"><input type="checkbox" data-id="${k.id}" ${C.sel.has(k.id)?'checked':''}>
-        <span><b>${esc(fullName(k)||'(no name)')}</b> · ${esc(k._co.name)}</span><span class="e">${esc(k.email)}${k.region?` · ${esc(k.region)}`:''}</span></label>`).join('')||'<div class="pr muted">No contacts match.</div>'}</div>
-      <div class="small muted" style="margin-top:6px"><b id="cp-count">${C.sel.size}</b> selected. Contacts with no email or not Active are left out.</div>
+      <div class="small muted" style="margin-bottom:6px">Pick one or more regions. Everyone in them is included.</div>
+      <div class="row" id="cp-regions">${chip('__all','All my contacts')}${regions.map(r=>chip(r,r)).join('')}${hasNoRegion?chip('__none','No region'):''}</div>
+      <div class="banner info" style="margin:12px 0 0"><b id="cp-count">${chosen.length}</b> email address${chosen.length===1?'':'es'} selected${nShared?`, including ${nShared} shared inbox${nShared>1?'es':''}. You'll pick names for those in step 3`:''}.
+        <a href="#" id="cp-toggle" style="margin-left:6px">${C.showList?'Hide list':'Review list or remove someone'}</a></div>
+      ${C.showList?`<div class="row" style="margin:10px 0 8px"><input type="text" id="cp-q" class="grow" placeholder="Search to find or add anyone, even outside these regions" value="${esc(C.q)}"></div>
+      <div class="pick" id="cp-pick">${listed.map(b=>`<label class="pr"><input type="checkbox" data-email="${esc(b.email)}" ${inboxOn(b)?'checked':''}>
+        <span><b>${esc(b.co)}</b> · ${b.people.length>1?`<span class="pill">Shared · ${b.people.length}</span> ${esc(b.people.map(k=>fullName(k)||'(no name)').join(', '))}`:esc(fullName(b.people[0])||'(no name)')}</span>
+        <span class="e">${esc(b.email)}${b.regions.length?` · ${esc(b.regions.join(', '))}`:''}</span></label>`).join('')||'<div class="pr muted">Nobody here yet. Pick a region above, or search.</div>'}</div>`:''}
+      <div class="small muted" style="margin-top:6px">Contacts with no email or not Active are left out.</div>
     </div>
     <div class="card"><h3>2. Write the email</h3>
       <label class="f">Subject</label><input type="text" id="cp-subj" value="${esc(C.subject)}" placeholder="e.g. December pricing for {{Company}}">
@@ -501,12 +505,15 @@ async function renderCompose(){
         <div class="step"><b>!</b><span>First time only: if your Mac asks to let Script Editor control Microsoft Outlook, click Allow. Needs Legacy Outlook.</span></div>
       </div>
     </div>`;
-  const syncSel=()=>{ document.querySelectorAll('#cp-pick input').forEach(cb=>cb.checked=C.sel.has(cb.dataset.id)); $('cp-count').textContent=C.sel.size; drawChecks(); };
-  $('cp-q').oninput=e=>{ C.q=e.target.value; saveDraft(); const p=e.target.selectionStart; renderCompose().then(()=>{ $('cp-q').focus(); $('cp-q').setSelectionRange(p,p); }); };
-  $('cp-region').onchange=e=>{ C.region=e.target.value; saveDraft(); renderCompose(); };
-  $('cp-all').onclick=()=>{ shown.forEach(k=>C.sel.add(k.id)); syncSel(); };
-  $('cp-none').onclick=()=>{ C.sel.clear(); syncSel(); };
-  $('cp-pick').onchange=e=>{ const id=e.target.dataset.id; if(!id) return; e.target.checked?C.sel.add(id):C.sel.delete(id); $('cp-count').textContent=C.sel.size; drawChecks(); };
+  $('cp-regions').onclick=e=>{ const b=e.target.closest('[data-region]'); if(!b) return; saveDraft(); const k=b.dataset.region;
+    if(k==='__all'){ C.regions=C.regions.has('__all')?new Set():new Set(['__all']); }
+    else { C.regions.delete('__all'); C.regions.has(k)?C.regions.delete(k):C.regions.add(k); }
+    C.off.clear(); renderCompose(); };
+  $('cp-toggle').onclick=e=>{ e.preventDefault(); saveDraft(); C.showList=!C.showList; renderCompose(); };
+  if($('cp-q')) $('cp-q').oninput=e=>{ C.q=e.target.value; saveDraft(); const p=e.target.selectionStart; renderCompose().then(()=>{ $('cp-q').focus(); $('cp-q').setSelectionRange(p,p); }); };
+  if($('cp-pick')) $('cp-pick').onchange=e=>{ const em=e.target.dataset.email; if(!em) return; const b=inboxes.find(x=>x.email===em);
+    if(e.target.checked){ C.off.delete(em); if(!inRegion(b)) C.extra.add(em); } else { C.off.add(em); C.extra.delete(em); }
+    const n=inboxes.filter(inboxOn).length; $('cp-count').textContent=n; drawChecks(); };
   $('cp-subj').oninput=e=>{ C.subject=e.target.value; drawChecks(); };
   $('cp-attach').onchange=e=>{ C.attach=e.target.checked; };
   const ed=$('editor');
@@ -542,14 +549,26 @@ async function uploadCompressed(file){
   return await db.uploadImage(S.me.id, blob, png?'png':'jpg');
 }
 
-function selectedContacts(){ return allContacts().filter(k=>S.compose.sel.has(k.id) && k.email); }
+/* recipients are chosen per email address (inbox). Regions pull everyone in; the rep can switch single inboxes off or add extras. */
+function sendableInboxes(){
+  const by={};
+  allContacts().filter(k=>k.email && (!k.status||k.status==='Active')).forEach(k=>{
+    const b=by[k.email]||(by[k.email]={email:k.email, co:k._co.name, people:[], regions:[]});
+    b.people.push(k); if(k.region && !b.regions.includes(k.region)) b.regions.push(k.region);
+  });
+  return Object.values(by).sort((a,b)=>a.co.localeCompare(b.co)||a.email.localeCompare(b.email));
+}
+function inRegion(b){ const R=S.compose.regions; if(R.has('__all')) return true; if(!b.regions.length) return R.has('__none'); return b.regions.some(r=>R.has(r)); }
+function inboxOn(b){ const C=S.compose; return !C.off.has(b.email) && (inRegion(b) || C.extra.has(b.email)); }
+function activeAt(e){ return allContacts().filter(k=>k.email===e && (!k.status||k.status==='Active')); }
+function selectedContacts(){ const on=new Set(sendableInboxes().filter(inboxOn).map(b=>b.email)); return allContacts().filter(k=>k.email && on.has(k.email) && (!k.status||k.status==='Active')); }
 
 /* Build the send list: one entry per (email, person). For shared inboxes only the ticked people. */
 function buildRecipients(){
   const C=S.compose, sel=selectedContacts(), groups=inboxGroups(sel), out=[], problems=[];
-  const sharedEmails=Object.keys(groups).filter(e=>groups[e].length>1 || allContacts().filter(k=>k.email===e).length>1);
+  const sharedEmails=Object.keys(groups).filter(e=>groups[e].length>1 || activeAt(e).length>1);
   Object.keys(groups).forEach(e=>{
-    const all=allContacts().filter(k=>k.email===e);
+    const all=activeAt(e);
     if(all.length>1){
       const ids=C.inboxPick[e]; const picked=all.filter(k=>ids && ids.includes(k.id));
       if(!picked.length) problems.push(`Pick who ${e} is addressed to.`);
@@ -562,13 +581,13 @@ function buildRecipients(){
 function drawChecks(){
   const C=S.compose; const box=$('cp-checks'); if(!box) return;
   const sel=selectedContacts(); const groups=inboxGroups(sel);
-  const shared=Object.keys(groups).filter(e=>allContacts().filter(k=>k.email===e).length>1);
+  const shared=Object.keys(groups).filter(e=>activeAt(e).length>1);
   const usesFirst=/\{\{First\}\}/.test((C.html||'')+(C.subject||''));
   let html='';
   if(shared.length){
     html+=`<p class="small muted" style="margin-top:0">These inboxes are shared by more than one person. Tick who gets an email. Each ticked name gets its own email.</p>`;
     shared.forEach(e=>{
-      const all=allContacts().filter(k=>k.email===e); const ids=C.inboxPick[e]||[];
+      const all=activeAt(e); const ids=C.inboxPick[e]||[];
       const last=(C.lastPicks[e]||[]).map(id=>all.find(k=>k.id===id)).filter(Boolean).map(k=>fullName(k)||'(no name)');
       html+=`<div class="inbox" data-email="${esc(e)}"><div class="hd">${esc(e)} <span class="muted small">· ${esc(all[0]._co.name)}</span></div>
         ${all.map(k=>`<label><input type="checkbox" data-k="${k.id}" ${ids.includes(k.id)?'checked':''}> ${esc(fullName(k)||'(no name)')}</label>`).join('')}
