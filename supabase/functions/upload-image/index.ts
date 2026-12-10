@@ -1,8 +1,8 @@
 // upload-image: saves a picture from the toolkit into the public GitHub repo sbp-mail-images.
 // Needs the secret GITHUB_TOKEN (fine-grained, Contents read/write on that repo only).
-import { createClient } from "jsr:@supabase/supabase-js@2";
 
 const REPO = "Abhyuday2103/sbp-mail-images";
+const PUBLISHABLE = "sb_publishable_FD8MNOxsYDUhZKLXzE182A_GIJ0b_3x"; // public key, same one the web page uses
 const SITE = "https://abhyuday2103.github.io/sbp-mail-images/";
 const MAX_BYTES = 3 * 1024 * 1024;
 const cors = {
@@ -19,9 +19,10 @@ Deno.serve(async (req) => {
 
   // only logged-in toolkit users
   const jwt = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-  const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!);
-  const { data: u, error: ue } = await sb.auth.getUser(jwt);
-  if (ue || !u?.user) return reply(401, { error: "Log in first" });
+  const base = Deno.env.get("SUPABASE_URL") || "https://nglfnbzfpvapoeuqayrz.supabase.co";
+  const who = await fetch(`${base}/auth/v1/user`, { headers: { apikey: PUBLISHABLE, Authorization: `Bearer ${jwt}` } });
+  if (!jwt || !who.ok) return reply(401, { error: "Log in first" });
+  const u = { user: await who.json() as { id: string; email: string } };
 
   let body: { data?: string; ext?: string };
   try { body = await req.json(); } catch { return reply(400, { error: "Bad request" }); }
