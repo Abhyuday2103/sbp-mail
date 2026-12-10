@@ -653,7 +653,7 @@ function setupEditor(){
   $('tb-color').oninput=e=>{ restore(); document.execCommand('foreColor',false,e.target.value); changed(); };
   $('cp-img').onchange=async e=>{ const f=e.target.files[0]; e.target.value=''; if(!f) return;
     toast('Uploading picture. It takes about a minute to go live.',6000);
-    try{ const url=await uploadCompressed(f); restore();
+    try{ const url=await uploadCompressed(f); restore(); const sl=getSelection(); if(sl.rangeCount && !sl.isCollapsed) sl.collapseToEnd();
       document.execCommand('insertHTML',false,`<img src="${url}" width="600" style="width:600px;max-width:100%;height:auto;border:0" alt="">`);
       changed(); toast('Picture added. Click it to resize.'); }
     catch(err){ toast('Upload failed: '+err.message); } };
@@ -948,10 +948,12 @@ set theFiles to {}
 if (count of fileList) > 0 then
 	set tmpDir to (POSIX path of (path to temporary items)) & "sbp-mail-" & (do shell script "date +%s") & "/"
 	do shell script "mkdir -p " & quoted form of tmpDir
+	set n to 0
 	repeat with f in fileList
-		set fp to tmpDir & (item 1 of f)
+		set n to n + 1
+		set fp to tmpDir & n & "/" & (item 1 of f)
 		try
-			do shell script "curl -sfL --max-time 120 -o " & quoted form of fp & " " & quoted form of (item 2 of f)
+			do shell script "mkdir -p " & quoted form of (tmpDir & n) & " && curl -sfL --max-time 120 -o " & quoted form of fp & " " & quoted form of (item 2 of f)
 			set end of theFiles to (POSIX file fp) as alias
 		on error
 			display dialog "Could not download the attachment " & (item 1 of f) & "." & return & return & "The links expire ${FILE_DAYS} days after the script is made. Make a new script in the toolkit." buttons {"OK"} default button "OK" with title "SBP Mail Toolkit"
