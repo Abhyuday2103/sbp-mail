@@ -78,7 +78,29 @@ label.f{display:block;font-size:11px;font-weight:700;letter-spacing:.06em;text-t
 .toolbar .sep{width:1px;background:var(--line);margin:2px 4px}
 .toolbar .mf{color:var(--blue)}
 #editor{min-height:220px;border:1px solid var(--line);border-radius:0 0 10px 10px;padding:12px;background:#fff;font-family:Arial,Helvetica,sans-serif;font-size:15px;outline:none}
-#editor img{max-width:100%;height:auto}
+#editor img{max-width:100%;height:auto;cursor:pointer}
+.toolbar select{width:auto;padding:4px 6px;border-radius:7px;font-size:12.5px;background:#fff}
+.toolbar button{display:inline-flex;align-items:center;gap:5px}
+.toolbar button.wide{font-size:12.5px}
+.toolbar .colors{display:inline-flex;align-items:center;gap:3px;margin-left:4px}
+.toolbar .colors button{width:18px;height:18px;padding:0;border-radius:50%;border:1px solid rgba(0,0,0,.15)}
+.toolbar .cpick{position:relative;width:20px;height:20px;border-radius:50%;border:1px dashed #9aa7b5;display:inline-flex;align-items:center;justify-content:center;font-size:13px;color:var(--muted);cursor:pointer;overflow:hidden}
+.toolbar .cpick input{position:absolute;inset:0;opacity:0;cursor:pointer}
+.edwrap{position:relative}
+#imgbox{position:absolute;border:2px solid var(--blue);pointer-events:none;box-sizing:border-box}
+#imgbox .imgbar{position:absolute;left:0;top:-34px;display:flex;gap:2px;background:#1F2933;border-radius:8px;padding:3px;pointer-events:auto;white-space:nowrap}
+#imgbox .imgbar button{background:transparent;border:none;color:#fff;font-size:12px;padding:4px 8px;border-radius:6px;cursor:pointer}
+#imgbox .imgbar button:hover{background:rgba(255,255,255,.15)}
+#imgbox .imgbar .del{color:#ffb4b4}
+#imgbox .handle{position:absolute;right:-7px;bottom:-7px;width:14px;height:14px;background:#fff;border:2px solid var(--blue);border-radius:3px;cursor:nwse-resize;pointer-events:auto;touch-action:none}
+.files{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.fchip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:#fff;border-radius:999px;padding:4px 6px 4px 10px;font-size:12.5px}
+.fchip button{border:none;background:var(--soft);border-radius:50%;width:20px;height:20px;cursor:pointer;line-height:1}
+.sizebar{position:sticky;bottom:0;z-index:20;border-radius:12px;padding:10px 14px;margin-bottom:14px;font-size:13px;box-shadow:0 -4px 16px rgba(15,30,50,.08)}
+.sizebar.ok{background:var(--okbg);color:var(--ok)}
+.sizebar.warn{background:var(--warnbg);color:var(--warn)}
+.sizebar.err{background:#FBEBEA;color:var(--red)}
+.sizebar span{margin-left:6px}
 .sigprev{border:1px dashed var(--line);border-radius:10px;padding:10px;margin-top:8px;background:#fff;overflow:auto}
 .inbox{border:1px solid #F0DDB0;background:#FFFBF0;border-radius:10px;padding:10px 12px;margin-bottom:8px}
 .inbox .hd{font-weight:700;font-size:13px}

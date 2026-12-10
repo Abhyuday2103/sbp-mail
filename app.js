@@ -86,6 +86,13 @@ const live = {
     if(error) throw error;
     return sb.storage.from('mail-images').getPublicUrl(path).data.publicUrl;
   },
+  async uploadFile(repId, file){
+    const safe=file.name.replace(/[^\w.\- ]+/g,'_');
+    const path=`${repId}/${Date.now()}-${safe}`;
+    const {error}=await sb.storage.from('mail-files').upload(path, file, {contentType:file.type||'application/octet-stream', upsert:false});
+    if(error) throw error; return path;
+  },
+  async signedUrl(path, secs){ const {data,error}=await sb.storage.from('mail-files').createSignedUrl(path, secs); if(error) throw error; return data.signedUrl; },
   async allProfiles(){ const {data,error}=await sb.from('profiles').select('*').order('full_name'); if(error) throw error; return data; },
   async allCompanyCounts(){
     const cos=await fetchAll(()=>sb.from('companies').select('id,owner_id'));
@@ -134,6 +141,8 @@ const demo = (()=>{
     async picks(rep){ return load().picks.filter(p=>p.rep_id===rep); },
     async savePicks(rows){ const d=load(); rows.forEach(r=>{ d.picks=d.picks.filter(p=>!(p.rep_id===r.rep_id&&p.email===r.email)); d.picks.push(r); }); save(d); },
     async uploadImage(rep, blob){ return await new Promise(res=>{ const fr=new FileReader(); fr.onload=()=>res(fr.result); fr.readAsDataURL(blob); }); },
+    async uploadFile(rep,file){ return 'demo/'+file.name; },
+    async signedUrl(path){ return 'https://example.com/'+encodeURIComponent(path); },
     async allProfiles(){ return load().profiles; },
     async allCompanyCounts(){ const d=load(); return {cos:d.companies, ks:d.contacts}; },
     async campaigns(){ return load().campaigns; },
@@ -146,7 +155,7 @@ const db = DEMO ? demo : live;
 
 /* ───────── state ───────── */
 const S = { user:null, me:null, tab:'lists', viewOwner:null, cos:[], open:{}, q:'', region:'', profiles:[],
-  compose:{ regions:new Set(), off:new Set(), extra:new Set(), showList:false, q:'', subject:'', html:'', attach:false, fallback:'', inboxPick:{}, lastPicks:{} } };
+  compose:{ regions:new Set(), off:new Set(), extra:new Set(), showList:false, q:'', subject:'', html:'', files:[], fallback:'', inboxPick:{}, lastPicks:{} } };
 
 /* ───────── boot ───────── */
 async function boot(){
@@ -483,18 +492,30 @@ async function renderCompose(){
     <div class="card"><h3>2. Write the email</h3>
       <label class="f">Subject</label><input type="text" id="cp-subj" value="${esc(C.subject)}" placeholder="e.g. December pricing for {{Company}}">
       <label class="f">Body</label>
-      <div class="toolbar">
-        <button data-cmd="bold"><b>B</b></button><button data-cmd="italic"><i>I</i></button><button data-cmd="underline"><u>U</u></button>
-        <button data-cmd="insertUnorderedList">• List</button><button data-cmd="link">Link</button><button data-cmd="image">Image</button>
+      <div class="toolbar" id="tb">
+        <select id="tb-font" title="Font">${FONTS.map(f=>`<option value="${f}">${f.split(',')[0]}</option>`).join('')}</select>
+        <select id="tb-size" title="Size">${SIZES.map(z=>`<option value="${z}" ${z===15?'selected':''}>${z}</option>`).join('')}</select>
+        <span class="colors">${COLORS.map(c=>`<button data-color="${c}" title="${c}" style="background:${c}"></button>`).join('')}<label class="cpick" title="Any color"><input type="color" id="tb-color" value="#185FA5">+</label></span>
+        <span class="sep"></span>
+        <button data-cmd="bold" title="Bold"><b>B</b></button><button data-cmd="italic" title="Italic"><i>I</i></button><button data-cmd="underline" title="Underline"><u>U</u></button>
+        <span class="sep"></span>
+        <button data-cmd="justifyLeft" title="Align left">${ICON.left}</button><button data-cmd="justifyCenter" title="Center">${ICON.center}</button><button data-cmd="justifyRight" title="Align right">${ICON.right}</button>
+        <button data-cmd="insertUnorderedList" title="Bullets">${ICON.bullets}</button><button data-cmd="insertOrderedList" title="Numbered list">${ICON.numbers}</button>
+        <button data-cmd="outdent" title="Move left">${ICON.outdent}</button><button data-cmd="indent" title="Move right">${ICON.indent}</button>
+        <span class="sep"></span>
+        <button data-cmd="link" title="Link">${ICON.link}</button>
+        <button data-cmd="picture" class="wide" title="Put a picture in the body">${ICON.polaroid} Picture in body</button>
+        <button data-cmd="attach" class="wide" title="Attach a file">${ICON.clip} Attach file</button>
         <span class="sep"></span>${MERGE.map(([l,t])=>`<button class="mf" data-merge="${t}">+ ${l}</button>`).join('')}
       </div>
-      <div id="editor" contenteditable="true">${C.html||'<p>Hello {{First}},</p><p><br></p>'}</div>
-      <input type="file" id="cp-img" accept="image/*" class="hidden">
-      <div class="small muted" style="margin-top:6px">Your signature is added at the bottom automatically.</div>
+      <div class="edwrap" id="edwrap"><div id="editor" contenteditable="true">${C.html||'<p>Hello {{First}},</p><p><br></p>'}</div><div id="imgbox" class="hidden"><div class="imgbar"><button data-w="200">Small</button><button data-w="400">Medium</button><button data-w="600">Best fit</button><button data-w="orig">Original</button><button data-w="del" class="del">Remove</button></div><div class="handle" id="imghandle"></div></div></div>
+      <input type="file" id="cp-img" accept="image/*" class="hidden"><input type="file" id="cp-file" multiple class="hidden">
+      <div class="small muted" style="margin-top:6px">Click a picture to resize it. Drag the corner, or pick a size. Your signature is added at the bottom automatically.</div>
+      <div id="cp-files"></div>
       <div class="sigprev">${sigHTML(S.me)}</div>
-      <label class="row small" style="margin-top:12px;gap:8px"><input type="checkbox" id="cp-attach" ${C.attach?'checked':''}> Attach the same file(s) to every email. You'll pick them when the script runs.</label>
     </div>
     <div class="card"><h3>3. Check names</h3><div id="cp-checks"></div></div>
+    <div class="sizebar" id="cp-size"></div>
     <div class="card"><h3>4. Generate</h3>
       <div id="cp-ready" class="small"></div>
       <button class="btn pri" id="cp-gen" style="margin-top:8px">Generate script</button>
@@ -515,26 +536,116 @@ async function renderCompose(){
     if(e.target.checked){ C.off.delete(em); if(!inRegion(b)) C.extra.add(em); } else { C.off.add(em); C.extra.delete(em); }
     const n=inboxes.filter(inboxOn).length; $('cp-count').textContent=n; drawChecks(); };
   $('cp-subj').oninput=e=>{ C.subject=e.target.value; drawChecks(); };
-  $('cp-attach').onchange=e=>{ C.attach=e.target.checked; };
-  const ed=$('editor');
-  ed.addEventListener('input',()=>{ C.html=ed.innerHTML; drawChecks(); });
-  ed.addEventListener('paste',e=>{ // keep pastes clean: plain text with line breaks
-    e.preventDefault(); const t=(e.clipboardData||window.clipboardData).getData('text/plain');
-    document.execCommand('insertHTML',false,esc(t).replace(/\r?\n/g,'<br>')); });
-  document.querySelector('.toolbar').onclick=async e=>{
-    const b=e.target.closest('button'); if(!b) return; e.preventDefault(); ed.focus();
-    if(b.dataset.merge){ document.execCommand('insertText',false,b.dataset.merge); }
-    else if(b.dataset.cmd==='link'){ const u=prompt('Link address (https://...)'); if(u) document.execCommand('createLink',false,/^https?:|^mailto:/.test(u)?u:'https://'+u); }
-    else if(b.dataset.cmd==='image'){ $('cp-img').click(); }
-    else document.execCommand(b.dataset.cmd,false,null);
-    C.html=ed.innerHTML; drawChecks();
-  };
-  $('cp-img').onchange=async e=>{ const f=e.target.files[0]; e.target.value=''; if(!f) return;
-    toast('Uploading image...'); try{ const url=await uploadCompressed(f); ed.focus(); document.execCommand('insertHTML',false,`<img src="${url}" width="600" style="max-width:100%;height:auto;display:block" alt="">`); C.html=ed.innerHTML; toast('Image added'); }
-    catch(err){ toast('Image upload failed: '+err.message); } };
+  setupEditor();
   $('cp-gen').onclick=generate;
   if(!Object.keys(C.lastPicks).length){ try{ (await db.picks(S.me.id)).forEach(p=>C.lastPicks[p.email]=p.contact_ids||[]); }catch(e){} }
   drawChecks();
+}
+const FONTS=['Arial, Helvetica, sans-serif','Calibri, Arial, sans-serif','Verdana, Geneva, sans-serif','Tahoma, Geneva, sans-serif','Trebuchet MS, Arial, sans-serif','Georgia, serif','Times New Roman, Times, serif','Courier New, monospace'];
+const SIZES=[10,11,12,13,14,15,16,18,20,24,28,32];
+const COLORS=['#1F2933','#185FA5','#0C447C','#C33A3A','#0F6B4F','#D4691F','#8A8A8A'];
+const sv=d=>`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const ICON={
+  left:sv('<path d="M2 3h12M2 6.5h8M2 10h12M2 13.5h8"/>'),
+  center:sv('<path d="M2 3h12M4 6.5h8M2 10h12M4 13.5h8"/>'),
+  right:sv('<path d="M2 3h12M6 6.5h8M2 10h12M6 13.5h8"/>'),
+  bullets:sv('<circle cx="2.5" cy="4" r=".9" fill="currentColor"/><circle cx="2.5" cy="8" r=".9" fill="currentColor"/><circle cx="2.5" cy="12" r=".9" fill="currentColor"/><path d="M6 4h8M6 8h8M6 12h8"/>'),
+  numbers:sv('<path d="M6 4h8M6 8h8M6 12h8"/><text x="0.5" y="5.5" font-size="5" fill="currentColor" stroke="none">1</text><text x="0.5" y="9.5" font-size="5" fill="currentColor" stroke="none">2</text><text x="0.5" y="13.5" font-size="5" fill="currentColor" stroke="none">3</text>'),
+  indent:sv('<path d="M7 3h7M7 6.5h7M7 10h7M2 13.5h12M2 5l3 2.5L2 10"/>'),
+  outdent:sv('<path d="M7 3h7M7 6.5h7M7 10h7M2 13.5h12M5 5L2 7.5 5 10"/>'),
+  link:sv('<path d="M6.5 9.5l3-3M7 4.5l1.3-1.3a2.5 2.5 0 013.5 3.5L10.5 8M9 11.5l-1.3 1.3a2.5 2.5 0 01-3.5-3.5L5.5 8"/>'),
+  polaroid:sv('<rect x="2" y="1.5" width="12" height="13" rx="1.2"/><rect x="4" y="3.5" width="8" height="7" rx=".5"/><path d="M4.5 10l2.3-2.6 1.7 1.8 1.2-1.2 1.8 2"/>'),
+  clip:sv('<path d="M10.5 4.5L5.8 9.2a1.3 1.3 0 001.8 1.8l5-5a2.6 2.6 0 00-3.7-3.7l-5 5a3.9 3.9 0 005.5 5.5l4.3-4.3"/>'),
+};
+let savedRange=null;
+function setupEditor(){
+  const C=S.compose, ed=$('editor');
+  document.execCommand('styleWithCSS',false,true);
+  savedRange=null;
+  if(!window._selHooked){ window._selHooked=true; document.addEventListener('selectionchange',()=>{ const e2=$('editor'); const sel=getSelection(); if(e2 && sel.rangeCount && e2.contains(sel.anchorNode)) savedRange=sel.getRangeAt(0).cloneRange(); }); }
+  const grab=()=>{ const sel=getSelection(); if(sel.rangeCount && ed.contains(sel.anchorNode)) savedRange=sel.getRangeAt(0).cloneRange(); };
+  ed.addEventListener('keyup',grab); ed.addEventListener('mouseup',grab);
+  const restore=()=>{ const sel=getSelection();
+    if(sel.rangeCount && ed.contains(sel.anchorNode)){ ed.focus({preventScroll:true}); return; } // selection still in the editor, use it
+    ed.focus({preventScroll:true}); if(savedRange){ sel.removeAllRanges(); sel.addRange(savedRange); } };
+  const changed=()=>{ C.html=ed.innerHTML; drawChecks(); drawSize(); };
+  ed.addEventListener('input',changed);
+  ed.addEventListener('paste',e=>{ e.preventDefault(); const t=(e.clipboardData||window.clipboardData).getData('text/plain');
+    document.execCommand('insertHTML',false,esc(t).replace(/\r?\n/g,'<br>')); });
+  const tb=$('tb');
+  tb.addEventListener('mousedown',e=>{ if(e.target.closest('button')) e.preventDefault(); }); // keep the text selection
+  tb.onclick=e=>{
+    const b=e.target.closest('button'); if(!b) return; e.preventDefault();
+    if(b.dataset.color){ restore(); document.execCommand('foreColor',false,b.dataset.color); return changed(); }
+    const cmd=b.dataset.cmd;
+    if(b.dataset.merge){ restore(); document.execCommand('insertText',false,b.dataset.merge); }
+    else if(cmd==='link'){ const u=prompt('Link address (https://...)'); restore(); if(u) document.execCommand('createLink',false,/^https?:|^mailto:/.test(u)?u:'https://'+u); }
+    else if(cmd==='picture'){ $('cp-img').click(); return; }
+    else if(cmd==='attach'){ $('cp-file').click(); return; }
+    else if(cmd){ restore(); document.execCommand(cmd,false,null); }
+    changed();
+  };
+  $('tb-font').onchange=e=>{ restore(); document.execCommand('fontName',false,e.target.value); changed(); };
+  $('tb-size').onchange=e=>{ restore(); document.execCommand('fontSize',false,'7');
+    ed.querySelectorAll('font[size="7"]').forEach(f=>{ const sp=document.createElement('span'); sp.style.fontSize=e.target.value+'px'; sp.innerHTML=f.innerHTML; f.replaceWith(sp); });
+    ed.querySelectorAll('span').forEach(sp=>{ if(/xxx-large|-webkit-xxx-large/.test(sp.style.fontSize)) sp.style.fontSize=e.target.value+'px'; });
+    changed(); };
+  $('tb-color').oninput=e=>{ restore(); document.execCommand('foreColor',false,e.target.value); changed(); };
+  $('cp-img').onchange=async e=>{ const f=e.target.files[0]; e.target.value=''; if(!f) return;
+    toast('Uploading picture...');
+    try{ const url=await uploadCompressed(f); restore();
+      document.execCommand('insertHTML',false,`<img src="${url}" width="600" style="width:600px;max-width:100%;height:auto;border:0" alt="">`);
+      changed(); toast('Picture added. Click it to resize.'); }
+    catch(err){ toast('Upload failed: '+err.message); } };
+  $('cp-file').onchange=async e=>{ const fs=[...e.target.files]; e.target.value='';
+    for(const f of fs){
+      if(f.size>25*1024*1024){ toast(f.name+' is over 25 MB. Too big to email.',4000); continue; }
+      const item={name:f.name,size:f.size,path:null,busy:true}; C.files.push(item); drawFiles();
+      try{ item.path=await db.uploadFile(S.me.id,f); item.busy=false; }
+      catch(err){ C.files=C.files.filter(x=>x!==item); toast('Could not attach '+f.name+': '+err.message,4000); }
+      drawFiles();
+    } };
+  setupImageResize(ed, changed);
+  drawFiles();
+}
+function fmtMB(b){ return b>=1048576?(b/1048576).toFixed(1)+' MB':Math.max(1,Math.round(b/1024))+' KB'; }
+function drawFiles(){
+  const C=S.compose, box=$('cp-files'); if(!box) return;
+  box.innerHTML=C.files.length?`<div class="files">${C.files.map((f,i)=>`<span class="fchip">${ICON.clip} ${esc(f.name)} <span class="muted">${fmtMB(f.size)}${f.busy?' · uploading':''}</span><button data-rm="${i}" title="Remove">×</button></span>`).join('')}</div>`:'';
+  box.onclick=e=>{ const b=e.target.closest('[data-rm]'); if(!b) return; C.files.splice(+b.dataset.rm,1); drawFiles(); };
+  drawSize(); drawReady();
+}
+function emailBytes(){
+  const C=S.compose; const html=(C.html||'')+sigHTML(S.me);
+  const body=new Blob([html]).size*1.1;
+  const att=C.files.reduce((a,f)=>a+f.size,0)*1.37; // files grow about a third when packed into an email
+  return {total:body+att, att, body};
+}
+function drawSize(){
+  const box=$('cp-size'); if(!box) return; const {total}=emailBytes(); const mb=total/1048576;
+  const cls=mb>25?'err':mb>10?'warn':'ok';
+  box.className='sizebar '+cls;
+  box.innerHTML=`<b>Email size: ${fmtMB(total)}</b> <span>${mb>25?'Too big. Microsoft blocks emails over about 25 MB of files. Remove an attachment.':mb>10?'Heavy. Over 10 MB is slow to send to a whole list. A link is better for big files.':'Good.'} Pictures in the body are linked, so they barely add to the size.</span>`;
+}
+function setupImageResize(ed, changed){
+  const box=$('imgbox'), wrap=$('edwrap'); let img=null;
+  const place=()=>{ if(!img||!ed.contains(img)){ box.classList.add('hidden'); img=null; return; }
+    const w=wrap.getBoundingClientRect(), r=img.getBoundingClientRect();
+    Object.assign(box.style,{left:(r.left-w.left)+'px',top:(r.top-w.top)+'px',width:r.width+'px',height:r.height+'px'}); box.classList.remove('hidden'); };
+  const setW=n=>{ n=Math.round(Math.max(60,Math.min(n,1200))); img.setAttribute('width',n); img.style.width=n+'px'; img.style.maxWidth='100%'; img.style.height='auto'; img.removeAttribute('height'); place(); changed(); };
+  ed.addEventListener('click',e=>{ if(e.target.tagName==='IMG'){ img=e.target; place(); } else { img=null; box.classList.add('hidden'); } });
+  ed.addEventListener('input',place); ed.addEventListener('scroll',place); window.addEventListener('resize',place);
+  box.querySelector('.imgbar').onclick=e=>{ const b=e.target.closest('button'); if(!b||!img) return; e.preventDefault();
+    const v=b.dataset.w;
+    if(v==='del'){ img.remove(); img=null; box.classList.add('hidden'); changed(); return; }
+    if(v==='orig'){ setW(img.naturalWidth||600); return; }
+    setW(+v); };
+  const h=$('imghandle');
+  h.addEventListener('pointerdown',e=>{ if(!img) return; e.preventDefault(); h.setPointerCapture(e.pointerId);
+    const x0=e.clientX, w0=img.getBoundingClientRect().width, max=ed.clientWidth-24;
+    const mv=ev=>{ const n=Math.min(w0+(ev.clientX-x0), max); setW(n); };
+    const up=()=>{ h.removeEventListener('pointermove',mv); h.removeEventListener('pointerup',up); };
+    h.addEventListener('pointermove',mv); h.addEventListener('pointerup',up); });
 }
 function saveDraft(){ const ed=$('editor'); if(ed) S.compose.html=ed.innerHTML; const s=$('cp-subj'); if(s) S.compose.subject=s.value; }
 
@@ -615,6 +726,8 @@ function readiness(){
   const text=($('editor')?.innerText||'').replace(/\{\{\w+\}\}/g,'').trim(); if(!text && !/<img/i.test(C.html||'')) issues.push('Write the email body.');
   const usesFirst=/\{\{First\}\}/.test((C.html||'')+C.subject);
   if(usesFirst && out.some(k=>!lc(k.first_name)) && !C.fallback.trim()) issues.push('Fill in the name to use when first name is blank.');
+  if(C.files.some(f=>f.busy)) issues.push('Wait for attachments to finish uploading.');
+  if(emailBytes().total>25*1048576) issues.push('The email is too big. Remove an attachment.');
   return {out,issues};
 }
 function drawReady(){
@@ -643,7 +756,7 @@ function testIndexes(list){
   const j=list.findIndex(k=>k._co.id!==list[0]._co.id);
   return [1, (j>0?j:1)+1];
 }
-function buildScript({recips, subject, bodyHTML, attach, fallback, repName}){
+function buildScript({recips, subject, bodyHTML, files, fallback, repName}){
   const body=asciiHTML(`<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px">${bodyHTML}</div>`);
   const data=recips.map(k=>'{'+[ asStr(htmlName(k.first_name||fallback||'')), asStr(htmlName(k.last_name||'')), asStr(htmlName(k._co.name)),
       asStr(k.email), asStr(fullName(k)||k.email), asStr(k.first_name||fallback||''), asStr(k.last_name||''), asStr(k._co.name)].join(', ')+'}');
@@ -654,7 +767,8 @@ function buildScript({recips, subject, bodyHTML, attach, fallback, repName}){
 
 property theSubject : ${asStr(plainSubject(subject))}
 property theBody : ${asStr(body)}
-property wantFiles : ${attach?'true':'false'}
+-- attachments: {file name, download link}. Links stop working 7 days after this file was made.
+set fileList to {${files.map(f=>'{'+asStr(f.name)+', '+asStr(f.url)+'}').join(', ')}}
 property gapSeconds : ${SEND_GAP_SECONDS}
 
 -- each: {first (html), last (html), company (html), email, display name, first, last, company}
@@ -708,8 +822,19 @@ set total to count of recips
 display dialog "Ready to send " & total & " emails." & return & return & "Subject: " & theSubject & return & return & "First I'll make " & (count of testIdx) & " test draft(s) for you to check. Nothing is sent yet." buttons {"Cancel", "Make test drafts"} default button "Make test drafts" with title "SBP Mail Toolkit"
 
 set theFiles to {}
-if wantFiles then
-	set theFiles to choose file with prompt "Pick the file(s) to attach to every email (hold Command to pick more than one)" with multiple selections allowed
+if (count of fileList) > 0 then
+	set tmpDir to (POSIX path of (path to temporary items)) & "sbp-mail-" & (do shell script "date +%s") & "/"
+	do shell script "mkdir -p " & quoted form of tmpDir
+	repeat with f in fileList
+		set fp to tmpDir & (item 1 of f)
+		try
+			do shell script "curl -sfL --max-time 120 -o " & quoted form of fp & " " & quoted form of (item 2 of f)
+			set end of theFiles to (POSIX file fp) as alias
+		on error
+			display dialog "Could not download the attachment " & (item 1 of f) & "." & return & return & "The links expire 7 days after the script is made. Make a new script in the toolkit." buttons {"OK"} default button "OK" with title "SBP Mail Toolkit"
+			return
+		end try
+	end repeat
 end if
 
 -- test drafts
@@ -771,7 +896,10 @@ async function generate(){
   const C=S.compose;
   const recips=orderRecipients(out);
   const html=(C.html||'')+sigHTML(S.me);
-  const script=buildScript({recips, subject:C.subject.trim(), bodyHTML:html, attach:C.attach, fallback:C.fallback.trim(), repName:S.me.full_name});
+  let files=[];
+  try{ files=await Promise.all(C.files.map(async f=>({name:f.name, url:await db.signedUrl(f.path, 7*24*3600)}))); }
+  catch(e){ toast('Could not get attachment links: '+e.message,4000); return; }
+  const script=buildScript({recips, subject:C.subject.trim(), bodyHTML:html, files, fallback:C.fallback.trim(), repName:S.me.full_name});
   const blob=new Blob(['﻿'+script],{type:'text/plain;charset=utf-8'});
   const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
   const slug=C.subject.replace(/\{\{\w+\}\}/g,'').replace(/[^a-z0-9]+/gi,' ').trim().slice(0,40).replace(/ /g,'-')||'email';
