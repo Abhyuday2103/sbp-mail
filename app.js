@@ -1,0 +1,816 @@
+/* SBP Mail Toolkit
+   Tabs: Lists (contacts by company), Compose (write + generate AppleScript), Admin (GG).
+   Data lives in Supabase. ?demo=1 runs on fake local data for testing. */
+'use strict';
+
+const SB_URL = 'https://nglfnbzfpvapoeuqayrz.supabase.co';
+const SB_KEY = 'sb_publishable_FD8MNOxsYDUhZKLXzE182A_GIJ0b_3x';
+const SITE = 'https://abhyuday2103.github.io/sbp-mail/';
+const LOGO_URL = SITE + 'img/sbp-sig-logo.png';
+const HUBSPOT_SYNC_LIVE = false;   // turns on the "Not in HubSpot" reminders once the sync exists
+const SEND_GAP_SECONDS = 3;        // pause between sends, about 20 emails a minute
+const DEMO = new URLSearchParams(location.search).has('demo');
+
+/* ───────── helpers ───────── */
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const lc = s => String(s || '').trim().toLowerCase();
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'x' + Date.now() + Math.random().toString(16).slice(2));
+function normName(s){
+  return lc(s).replace(/&/g,' and ').replace(/[^a-z0-9 ]+/g,' ')
+    .replace(/\b(llc|inc|incorporated|corp|corporation|co|company|ltd|limited|the)\b/g,' ')
+    .replace(/\s+/g,' ').trim();
+}
+function toast(msg, ms=2600){
+  const t=document.createElement('div'); t.className='toast'; t.textContent=msg; document.body.appendChild(t);
+  setTimeout(()=>t.remove(), ms);
+}
+function fullName(k){ return [k.first_name,k.last_name].filter(Boolean).join(' ').trim(); }
+function today(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+
+/* ───────── data layer ───────── */
+const sb = (!DEMO && window.supabase) ? window.supabase.createClient(SB_URL, SB_KEY, {auth:{persistSession:true, detectSessionInUrl:true}}) : null;
+
+async function fetchAll(q){ // page through Supabase's 1000-row cap
+  let out=[], from=0, size=1000;
+  for(;;){
+    const {data,error}=await q().range(from, from+size-1);
+    if(error) throw error;
+    out=out.concat(data); if(data.length<size) break; from+=size;
+  }
+  return out;
+}
+
+const live = {
+  async session(){ const {data}=await sb.auth.getSession(); return data.session; },
+  async signIn(email,password){ const {error}=await sb.auth.signInWithPassword({email,password}); if(error) throw error; },
+  async setPassword(password){ const {error}=await sb.auth.updateUser({password}); if(error) throw error; },
+  async signOut(){ await sb.auth.signOut(); },
+  async profile(id){ const {data,error}=await sb.from('profiles').select('*').eq('id',id).single(); if(error) throw error; return data; },
+  async saveProfile(id, p){ const {error}=await sb.from('profiles').update(p).eq('id',id); if(error) throw error; },
+  async companies(ownerId){
+    const cos=await fetchAll(()=>sb.from('companies').select('*').eq('owner_id',ownerId).order('name'));
+    if(!cos.length) return [];
+    const ids=cos.map(c=>c.id), ks=[];
+    for(let i=0;i<ids.length;i+=200){
+      const part=await fetchAll(()=>sb.from('contacts').select('*').in('company_id',ids.slice(i,i+200)));
+      ks.push(...part);
+    }
+    const by={}; cos.forEach(c=>{c.contacts=[]; by[c.id]=c;});
+    ks.forEach(k=>by[k.company_id]&&by[k.company_id].contacts.push(k));
+    return cos;
+  },
+  async saveCompany(c){
+    const row={name:c.name, norm_name:normName(c.name), domain:c.domain||null, addresses:c.addresses||[], updated_at:new Date().toISOString()};
+    if(c.id){ const {error}=await sb.from('companies').update(row).eq('id',c.id); if(error) throw error; return c.id; }
+    row.owner_id=c.owner_id; row.created_by=c.owner_id;
+    const {data,error}=await sb.from('companies').insert(row).select('id').single(); if(error) throw error; return data.id;
+  },
+  async deleteCompany(id){ const {error}=await sb.from('companies').delete().eq('id',id); if(error) throw error; },
+  async saveContact(k){
+    const row={company_id:k.company_id, first_name:k.first_name||null, last_name:k.last_name||null, email:k.email?lc(k.email):null,
+      phone:k.phone||null, title:k.title||null, city:k.city||null, region:k.region||null, tier:k.tier||null,
+      status:k.status||'Active', notes:k.notes||null, updated_at:new Date().toISOString()};
+    if(k.id){ const {error}=await sb.from('contacts').update(row).eq('id',k.id); if(error) throw error; return k.id; }
+    row.created_by=k.created_by;
+    const {data,error}=await sb.from('contacts').insert(row).select('id').single(); if(error) throw error; return data.id;
+  },
+  async insertContacts(rows){ for(let i=0;i<rows.length;i+=200){ const {error}=await sb.from('contacts').insert(rows.slice(i,i+200)); if(error) throw error; } },
+  async deleteContact(id){ const {error}=await sb.from('contacts').delete().eq('id',id); if(error) throw error; },
+  async logCampaign(c){ const {error}=await sb.from('campaigns').insert(c); if(error) throw error; },
+  async picks(repId){ const {data,error}=await sb.from('inbox_picks').select('*').eq('rep_id',repId); if(error) throw error; return data; },
+  async savePicks(rows){ if(!rows.length) return; const {error}=await sb.from('inbox_picks').upsert(rows); if(error) throw error; },
+  async uploadImage(repId, blob, ext){
+    const path=`${repId}/${Date.now()}.${ext}`;
+    const {error}=await sb.storage.from('mail-images').upload(path, blob, {contentType: ext==='png'?'image/png':'image/jpeg', upsert:false});
+    if(error) throw error;
+    return sb.storage.from('mail-images').getPublicUrl(path).data.publicUrl;
+  },
+  async allProfiles(){ const {data,error}=await sb.from('profiles').select('*').order('full_name'); if(error) throw error; return data; },
+  async allCompanyCounts(){
+    const cos=await fetchAll(()=>sb.from('companies').select('id,owner_id'));
+    const ks=await fetchAll(()=>sb.from('contacts').select('id,company_id,in_hubspot'));
+    return {cos, ks};
+  },
+  async campaigns(){ const {data,error}=await sb.from('campaigns').select('*').order('created_at',{ascending:false}).limit(200); if(error) throw error; return data; },
+  async ownerMap(){ const {data,error}=await sb.from('owner_map').select('*').order('hubspot_owner_email'); if(error) throw error; return data; },
+  async setOwnerMap(email, pid){ const {error}=await sb.from('owner_map').upsert({hubspot_owner_email:lc(email), profile_id:pid||null}); if(error) throw error; },
+  async delOwnerMap(email){ const {error}=await sb.from('owner_map').delete().eq('hubspot_owner_email',email); if(error) throw error; },
+};
+
+/* demo layer: same calls, kept in this browser only */
+const demo = (()=>{
+  const K='sbpmail_demo_v1';
+  const load=()=>JSON.parse(localStorage.getItem(K)||'null')||seed();
+  const save=d=>localStorage.setItem(K,JSON.stringify(d));
+  function seed(){
+    const me='demo-rep', gg='demo-admin';
+    const d={me, profiles:[
+      {id:me,email:'rep@example.com',full_name:'',title:'Account Manager',mobile:'',office:'',sig_extra:'',role:'admin',active:true},
+      {id:gg,email:'manager@example.com',full_name:'Demo Manager',title:'Sales Manager',role:'admin',active:true},
+      {id:'demo-rep2',email:'rep2@example.com',full_name:'Second Rep',title:'Account Manager',role:'rep',active:true}],
+      companies:[], contacts:[], campaigns:[], picks:[], owner_map:[]};
+    const add=(name,people)=>{ const id=uid(); d.companies.push({id,name,norm_name:normName(name),owner_id:me,in_hubspot:false,addresses:[]});
+      people.forEach(p=>d.contacts.push({id:uid(),company_id:id,first_name:p[0],last_name:p[1],email:p[2],region:p[3],status:'Active',in_hubspot:false})); };
+    add('Lakeview Stone Works',[['Maria','Lopez','maria@lakeviewstone.example','Milwaukee'],['Tom','Reed','tom@lakeviewstone.example','Milwaukee']]);
+    add('Prairie Counters, LLC',[['Deb','','office@prairiecounters.example','Madison'],['DJ','','office@prairiecounters.example','Madison'],['Rita','Kane','office@prairiecounters.example','Madison']]);
+    add('North Shore Granite',[['','','info@northshoregranite.example','Illinois'],['Sam','Patel','sam@northshoregranite.example','Illinois']]);
+    save(d); return d;
+  }
+  return {
+    async session(){ const d=load(); return {user:{id:d.me,email:'rep@example.com'}}; },
+    async signIn(){}, async setPassword(){}, async signOut(){ localStorage.removeItem(K); location.reload(); },
+    async profile(id){ return load().profiles.find(p=>p.id===id); },
+    async saveProfile(id,p){ const d=load(); Object.assign(d.profiles.find(x=>x.id===id),p); save(d); },
+    async companies(owner){ const d=load(); return d.companies.filter(c=>c.owner_id===owner).sort((a,b)=>a.name.localeCompare(b.name)).map(c=>({...c,contacts:d.contacts.filter(k=>k.company_id===c.id)})); },
+    async saveCompany(c){ const d=load(); if(c.id){ Object.assign(d.companies.find(x=>x.id===c.id),{name:c.name,norm_name:normName(c.name),domain:c.domain}); save(d); return c.id; }
+      const id=uid(); d.companies.push({id,name:c.name,norm_name:normName(c.name),domain:c.domain||null,owner_id:c.owner_id,in_hubspot:false,addresses:[]}); save(d); return id; },
+    async deleteCompany(id){ const d=load(); d.companies=d.companies.filter(c=>c.id!==id); d.contacts=d.contacts.filter(k=>k.company_id!==id); save(d); },
+    async saveContact(k){ const d=load(); const row={...k,email:k.email?lc(k.email):null}; if(k.id){ Object.assign(d.contacts.find(x=>x.id===k.id),row); save(d); return k.id; }
+      row.id=uid(); row.in_hubspot=false; d.contacts.push(row); save(d); return row.id; },
+    async insertContacts(rows){ const d=load(); rows.forEach(r=>d.contacts.push({...r,id:uid(),in_hubspot:false})); save(d); },
+    async deleteContact(id){ const d=load(); d.contacts=d.contacts.filter(k=>k.id!==id); save(d); },
+    async logCampaign(c){ const d=load(); d.campaigns.unshift({...c,id:uid(),created_at:new Date().toISOString()}); save(d); },
+    async picks(rep){ return load().picks.filter(p=>p.rep_id===rep); },
+    async savePicks(rows){ const d=load(); rows.forEach(r=>{ d.picks=d.picks.filter(p=>!(p.rep_id===r.rep_id&&p.email===r.email)); d.picks.push(r); }); save(d); },
+    async uploadImage(rep, blob){ return await new Promise(res=>{ const fr=new FileReader(); fr.onload=()=>res(fr.result); fr.readAsDataURL(blob); }); },
+    async allProfiles(){ return load().profiles; },
+    async allCompanyCounts(){ const d=load(); return {cos:d.companies, ks:d.contacts}; },
+    async campaigns(){ return load().campaigns; },
+    async ownerMap(){ return load().owner_map; },
+    async setOwnerMap(email,pid){ const d=load(); d.owner_map=d.owner_map.filter(o=>o.hubspot_owner_email!==lc(email)); d.owner_map.push({hubspot_owner_email:lc(email),profile_id:pid}); save(d); },
+    async delOwnerMap(email){ const d=load(); d.owner_map=d.owner_map.filter(o=>o.hubspot_owner_email!==email); save(d); },
+  };
+})();
+const db = DEMO ? demo : live;
+
+/* ───────── state ───────── */
+const S = { user:null, me:null, tab:'lists', viewOwner:null, cos:[], open:{}, q:'', region:'', profiles:[],
+  compose:{ sel:new Set(), region:'', q:'', subject:'', html:'', attach:false, fallback:'', inboxPick:{}, lastPicks:{} } };
+
+/* ───────── boot ───────── */
+async function boot(){
+  if(booting) return; booting=true;
+  try{ await boot2(); } finally { booting=false; }
+}
+async function boot2(){
+  if(!DEMO && !sb){ $('app').innerHTML='<div class="banner err">Could not load the login tool. Check your connection and refresh.</div>'; return; }
+  let session=null;
+  try{ session=await db.session(); }catch(e){}
+  if(!session){ renderLogin(); return; }
+  S.user=session.user;
+  try{ S.me=await db.profile(S.user.id); }catch(e){ $('app').innerHTML='<div class="banner err">Your profile could not load. Ask Abhi to check your invite.</div>'; return; }
+  if(!S.me.active){ $('app').innerHTML='<div class="banner err">This login is turned off. Talk to GG.</div>'; return; }
+  S.viewOwner=S.me.id;
+  if(!S.me.full_name || !S.me.mobile){ renderProfile(true); return; }
+  await loadCompanies();
+  render();
+}
+let booting=false;
+if(sb) sb.auth.onAuthStateChange((ev)=>{ if(ev==='SIGNED_IN' && !S.user && !booting) setTimeout(boot,0); });
+
+function renderLogin(){
+  $('app').innerHTML=`<div class="login card">
+    <img src="img/sbp-sig-logo.png" alt="Surfaces by Pacific">
+    <h2 style="margin:4px 0;color:var(--blue-dk)">Mail Toolkit</h2>
+    <p class="muted small">Log in with your work email. You stay logged in on this device.</p>
+    <input type="email" id="lg-email" placeholder="you@pacsurfaces.com" autocomplete="username">
+    <input type="password" id="lg-pw" placeholder="Password" autocomplete="current-password" style="margin-top:8px">
+    <button class="btn pri" id="lg-go" style="width:100%;margin-top:10px">Log in</button>
+    <p class="muted small" id="lg-msg">Forgot your password? Ask Abhi or GG to reset it.</p></div>`;
+  const go=async()=>{
+    const e=lc($('lg-email').value), pw=$('lg-pw').value; if(!e.includes('@')||!pw){ $('lg-msg').textContent='Enter your email and password.'; return; }
+    $('lg-go').disabled=true; $('lg-msg').textContent='Logging in...';
+    try{ await db.signIn(e,pw); location.reload(); }
+    catch(err){ $('lg-msg').textContent= /invalid/i.test(err.message) ? 'Wrong email or password.' : 'Could not log in: '+err.message; $('lg-go').disabled=false; }
+  };
+  $('lg-go').onclick=go; $('lg-pw').onkeydown=e=>{ if(e.key==='Enter') go(); };
+}
+
+/* ───────── profile + signature ───────── */
+function sigHTML(p){
+  const line=(lab,val)=> val?`<div style="font-size:15px;color:#8a8a8a;line-height:26px">${lab}: <span style="color:#222">${esc(val)}</span></div>`:'';
+  const extra=(p.sig_extra||'').split('\n').map(s=>s.trim()).filter(Boolean).map(s=>`<div style="font-size:13px;color:#8a8a8a;line-height:20px">${esc(s)}</div>`).join('');
+  return `<table cellpadding="0" cellspacing="0" border="0" style="font-family:Arial,Helvetica,sans-serif;border-collapse:collapse;margin-top:16px"><tr>`+
+  `<td style="padding:0 18px 0 0;vertical-align:middle;border-right:1px solid #4a6fa5"><img src="${LOGO_URL}" width="150" alt="Surfaces By Pacific" style="display:block;border:0"></td>`+
+  `<td style="padding:0 0 0 18px;vertical-align:top;font-family:Arial,Helvetica,sans-serif">`+
+  `<div style="font-size:20px;font-weight:bold;color:#3f5f8a">${esc(p.full_name)}</div>`+
+  `<div style="font-size:13px;font-style:italic;color:#9a9a9a;margin-bottom:12px">${esc(p.title||'')}</div>`+
+  `<div style="font-size:15px;font-weight:bold;color:#9a9a9a">Surfaces By Pacific - Chicago, IL</div>`+
+  `<div style="font-size:13px;font-style:italic;color:#9a9a9a;margin-bottom:10px">Elevating Spaces. Enriching Lives.</div>`+
+  line('Mobile',p.mobile)+line('Office',p.office)+
+  `<div style="font-size:15px;color:#8a8a8a;line-height:26px;margin-bottom:10px">Email: <a href="mailto:${esc(p.email)}" style="color:#222;text-decoration:none">${esc(p.email)}</a></div>`+
+  extra+
+  `<div style="font-size:14px;font-weight:bold"><a href="https://surfacesbypacific.stoneprofitsweb.com" style="color:#d4691f;text-decoration:none">LIVE INVENTORY</a> <span style="color:#cccccc">|</span> <a href="https://visualizer.surfacesbypacific.com" style="color:#d4691f;text-decoration:none">VISUALIZER</a></div>`+
+  `</td></tr></table>`;
+}
+
+function renderProfile(first){
+  const p=S.me;
+  const body=`<h3>${first?'Welcome. Set up your profile once':'Edit profile and signature'}</h3>
+    <p class="muted small">This builds the signature on every email you send. The SBP logo is added for you.</p>
+    <div class="grid2">
+      <div><label class="f">Full name</label><input type="text" id="pf-name" value="${esc(p.full_name||'')}"></div>
+      <div><label class="f">Title</label><input type="text" id="pf-title" value="${esc(p.title||'Account Manager')}"></div>
+      <div><label class="f">Mobile</label><input type="tel" id="pf-mobile" value="${esc(p.mobile||'')}"></div>
+      <div><label class="f">Office</label><input type="tel" id="pf-office" value="${esc(p.office||'630-475-8861')}"></div>
+    </div>
+    <label class="f">Email</label><input type="email" value="${esc(p.email)}" disabled>
+    <label class="f">${first?'Set your own password (8+ characters)':'New password (leave blank to keep yours)'}</label>
+    <input type="password" id="pf-pw" autocomplete="new-password" placeholder="${first?'Your password':'Leave blank to keep it'}">
+    <label class="f">Extra signature lines (optional)</label>
+    <textarea id="pf-extra" rows="2" placeholder="Anything else from your Outlook signature, one line each">${esc(p.sig_extra||'')}</textarea>
+    <label class="f">Preview</label><div class="sigprev" id="pf-prev"></div>
+    <div class="row" style="margin-top:14px"><button class="btn pri" id="pf-save">Save</button>${first?'':'<button class="btn" id="pf-cancel">Cancel</button>'}</div>`;
+  const draw=()=>{ $('pf-prev').innerHTML=sigHTML({...p,full_name:$('pf-name').value,title:$('pf-title').value,mobile:$('pf-mobile').value,office:$('pf-office').value,sig_extra:$('pf-extra').value}); };
+  if(first){ $('app').innerHTML=`<div class="card" style="max-width:600px;margin:4vh auto">${body}</div>`; }
+  else openModal(body);
+  ['pf-name','pf-title','pf-mobile','pf-office','pf-extra'].forEach(id=>$(id).addEventListener('input',draw)); draw();
+  if(!first) $('pf-cancel').onclick=closeModal;
+  $('pf-save').onclick=async()=>{
+    const patch={full_name:$('pf-name').value.trim(), title:$('pf-title').value.trim(), mobile:$('pf-mobile').value.trim(), office:$('pf-office').value.trim(), sig_extra:$('pf-extra').value.trim()};
+    if(!patch.full_name||!patch.mobile){ toast('Name and mobile are needed'); return; }
+    const pw=$('pf-pw').value;
+    if((first||pw) && pw.length<8){ toast('Password needs 8+ characters'); return; }
+    try{ if(pw) await db.setPassword(pw); await db.saveProfile(S.me.id,patch); Object.assign(S.me,patch); toast('Saved'); }catch(e){ toast('Could not save: '+e.message); return; }
+    if(first){ await loadCompanies(); render(); } else { closeModal(); render(); }
+  };
+}
+
+/* ───────── modal ───────── */
+function openModal(html){ $('modal-root').innerHTML=`<div class="modal-bg" id="mbg"><div class="modal">${html}</div></div>`; $('mbg').addEventListener('mousedown',e=>{ if(e.target.id==='mbg') closeModal(); }); }
+function closeModal(){ $('modal-root').innerHTML=''; }
+
+/* ───────── main render ───────── */
+async function loadCompanies(){ S.cos=await db.companies(S.viewOwner); }
+const readOnly=()=> S.viewOwner!==S.me.id;
+const isAdmin=()=> S.me.role==='admin';
+
+function render(){
+  const tabs=[['lists','Lists'],['compose','Compose'],...(isAdmin()?[['admin','Admin']]:[])];
+  $('app').innerHTML=`<header class="top"><img src="img/sbp-sig-logo.png" alt="">
+      <div><div class="t1">Surfaces by Pacific</div><div class="t2">Mail Toolkit${DEMO?' · demo data':''}</div></div>
+      <div class="who">${esc(S.me.full_name)}<br><a id="hd-prof">Edit signature</a><a id="hd-out">Log out</a></div></header>
+    <div class="tabs">${tabs.map(([k,l])=>`<button data-tab="${k}" class="${S.tab===k?'on':''}">${l}</button>`).join('')}</div>
+    <div id="panel"></div>`;
+  document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{ S.tab=b.dataset.tab; render(); });
+  $('hd-prof').onclick=()=>renderProfile(false);
+  $('hd-out').onclick=async()=>{ await db.signOut(); location.href=location.pathname; };
+  if(S.tab==='lists') renderLists();
+  else if(S.tab==='compose') renderCompose();
+  else renderAdmin();
+}
+
+/* ───────── shared-inbox + duplicate logic ───────── */
+function allContacts(){ const out=[]; S.cos.forEach(c=>c.contacts.forEach(k=>out.push({...k,_co:c}))); return out; }
+function inboxGroups(list){ // email -> contacts sharing it
+  const g={}; list.forEach(k=>{ if(!k.email) return; (g[k.email]=g[k.email]||[]).push(k); });
+  return g;
+}
+function regionsOf(list){ return [...new Set(list.map(k=>k.region).filter(Boolean))].sort(); }
+
+/* ───────── LISTS ───────── */
+function renderLists(){
+  const ro=readOnly(), ks=allContacts();
+  const shared=Object.values(inboxGroups(ks)).filter(a=>a.length>1).length;
+  const noEmail=ks.filter(k=>!k.email).length;
+  const notHS=ks.filter(k=>!k.in_hubspot).length;
+  const regions=regionsOf(ks);
+  const q=lc(S.q);
+  const vis=S.cos.map(c=>({c, ks:c.contacts.filter(k=>(!S.region||k.region===S.region) &&
+      (!q || lc(c.name).includes(q) || lc(fullName(k)).includes(q) || lc(k.email).includes(q)))}))
+    .filter(x=>x.ks.length || (!S.region && (!q||lc(x.c.name).includes(q))));
+  const viewSel = isAdmin() ? `<select id="ls-view" style="max-width:240px">${S.profiles.length?'':''}</select>` : '';
+  $('panel').innerHTML=`
+    ${ro?`<div class="banner info">You're viewing another rep's lists. Read only.</div>`:''}
+    ${HUBSPOT_SYNC_LIVE && !ro && notHS?`<div class="banner warn">${notHS} contact${notHS>1?'s are':' is'} not in HubSpot yet. Add them in HubSpot too.</div>`:''}
+    <div class="stats">
+      <div class="stat"><b>${S.cos.length}</b><span>Companies</span></div>
+      <div class="stat"><b>${ks.length}</b><span>Contacts</span></div>
+      <div class="stat"><b>${shared}</b><span>Shared inboxes</span></div>
+      <div class="stat"><b>${noEmail}</b><span>No email</span></div>
+    </div>
+    <div class="row" style="margin-bottom:10px">
+      ${viewSel}
+      <input type="text" id="ls-q" class="grow" placeholder="Search company, name or email" value="${esc(S.q)}">
+      <select id="ls-region" style="max-width:180px"><option value="">All regions</option>${regions.map(r=>`<option ${r===S.region?'selected':''}>${esc(r)}</option>`).join('')}</select>
+      ${ro?'':`<button class="btn pri" id="ls-addco">+ Company</button>`}
+      <button class="btn" id="ls-more">Import / Export</button>
+    </div>
+    <div id="ls-list">${vis.length?vis.map(({c,ks})=>coHTML(c,ks,ro)).join(''):`<div class="card muted">No companies yet. Use + Company, or Import / Export to bring in your old list.</div>`}</div>`;
+  if(isAdmin()) fillViewSelect();
+  $('ls-q').oninput=e=>{ S.q=e.target.value; const pos=e.target.selectionStart; renderLists(); $('ls-q').focus(); $('ls-q').setSelectionRange(pos,pos); };
+  $('ls-region').onchange=e=>{ S.region=e.target.value; renderLists(); };
+  if(!ro) $('ls-addco').onclick=()=>editCompany(null);
+  $('ls-more').onclick=importExportModal;
+  $('ls-list').onclick=onListClick;
+}
+async function fillViewSelect(){
+  if(!S.profiles.length) S.profiles=await db.allProfiles();
+  const sel=$('ls-view'); if(!sel) return;
+  sel.innerHTML=S.profiles.map(p=>`<option value="${p.id}" ${p.id===S.viewOwner?'selected':''}>${p.id===S.me.id?'My lists':esc(p.full_name||p.email)}</option>`).join('');
+  sel.onchange=async()=>{ S.viewOwner=sel.value; S.open={}; await loadCompanies(); renderLists(); };
+}
+function coHTML(c,ks,ro){
+  const groups=inboxGroups(c.contacts);
+  const open=S.open[c.id];
+  return `<div class="co" data-co="${c.id}"><div class="co-h" data-act="toggle">
+      <span class="nm">${esc(c.name)}</span>${HUBSPOT_SYNC_LIVE&&!c.in_hubspot?'<span class="pill warn">Not in HubSpot</span>':''}
+      <span class="ct">${ks.length} contact${ks.length===1?'':'s'} ${open?'▾':'▸'}</span></div>
+    ${open?`<div class="co-b">${ks.map(k=>{
+      const sharedN=k.email&&groups[k.email]?groups[k.email].length:0;
+      return `<div class="ct-row" data-k="${k.id}"><span class="n">${esc(fullName(k)||'(no name)')}</span>
+        <span class="e">${k.email?esc(k.email):'<span class="pill red">No email</span>'}${sharedN>1?`<span class="pill">Shared inbox · ${sharedN}</span>`:''}${k.region?`<span class="pill">${esc(k.region)}</span>`:''}${k.status&&k.status!=='Active'?`<span class="pill warn">${esc(k.status)}</span>`:''}</span>
+        ${ro?'':`<span class="acts"><button class="btn sm" data-act="editk">Edit</button></span>`}</div>`;}).join('')}
+      ${ro?'':`<div class="row" style="margin-top:8px"><button class="btn sm" data-act="addk">+ Contact</button><button class="btn sm" data-act="editco">Edit company</button></div>`}</div>`:''}</div>`;
+}
+function onListClick(e){
+  const el=e.target.closest('[data-act]'); if(!el) return;
+  const coEl=e.target.closest('[data-co]'); const c=S.cos.find(x=>x.id===coEl.dataset.co);
+  const act=el.dataset.act;
+  if(act==='toggle'){ S.open[c.id]=!S.open[c.id]; renderLists(); }
+  else if(act==='addk') editContact(c,null);
+  else if(act==='editk') editContact(c,c.contacts.find(k=>k.id===e.target.closest('[data-k]').dataset.k));
+  else if(act==='editco') editCompany(c);
+}
+function editCompany(c){
+  openModal(`<h3>${c?'Edit company':'New company'}</h3>
+    <label class="f">Company name</label><input type="text" id="co-name" value="${esc(c?.name||'')}">
+    <label class="f">Website domain (optional)</label><input type="text" id="co-dom" placeholder="example.com" value="${esc(c?.domain||'')}">
+    <div class="row" style="margin-top:14px"><button class="btn pri" id="co-save">Save</button><button class="btn" id="co-x">Cancel</button>
+    ${c && !c.in_hubspot?'<button class="btn red" id="co-del" style="margin-left:auto">Delete company</button>':''}</div>`);
+  $('co-x').onclick=closeModal;
+  $('co-save').onclick=async()=>{
+    const name=$('co-name').value.trim(); if(!name){ toast('Enter a name'); return; }
+    const dupe=S.cos.find(x=>x.norm_name===normName(name) && x.id!==c?.id);
+    if(dupe){ toast(`"${dupe.name}" already exists`); return; }
+    try{ const id=await db.saveCompany({id:c?.id,name,domain:$('co-dom').value.trim().replace(/^https?:\/\/(www\.)?/,'').replace(/\/.*$/,''),owner_id:S.me.id});
+      closeModal(); await loadCompanies(); S.open[id]=true; renderLists(); toast('Saved'); }catch(e){ toast('Could not save: '+e.message); }
+  };
+  if(c && $('co-del')) $('co-del').onclick=async()=>{
+    if(!confirm(`Delete ${c.name} and its ${c.contacts.length} contacts? This can't be undone.`)) return;
+    try{ await db.deleteCompany(c.id); closeModal(); await loadCompanies(); renderLists(); toast('Deleted'); }catch(e){ toast('Could not delete: '+e.message); }
+  };
+}
+function editContact(c,k){
+  const regions=regionsOf(allContacts());
+  openModal(`<h3>${k?'Edit contact':'New contact'} · ${esc(c.name)}</h3>
+    <div class="grid2">
+      <div><label class="f">First name</label><input type="text" id="k-first" value="${esc(k?.first_name||'')}"></div>
+      <div><label class="f">Last name</label><input type="text" id="k-last" value="${esc(k?.last_name||'')}"></div>
+      <div><label class="f">Email</label><input type="email" id="k-email" value="${esc(k?.email||'')}"></div>
+      <div><label class="f">Phone</label><input type="tel" id="k-phone" value="${esc(k?.phone||'')}"></div>
+      <div><label class="f">Title</label><input type="text" id="k-title" value="${esc(k?.title||'')}"></div>
+      <div><label class="f">City</label><input type="text" id="k-city" value="${esc(k?.city||'')}"></div>
+      <div><label class="f">Region</label><input type="text" id="k-region" list="k-regions" value="${esc(k?.region||'')}"><datalist id="k-regions">${regions.map(r=>`<option value="${esc(r)}">`).join('')}</datalist></div>
+      <div><label class="f">Status</label><select id="k-status">${['Active','Left company','Bounced','Do not email'].map(s=>`<option ${s===(k?.status||'Active')?'selected':''}>${s}</option>`).join('')}</select></div>
+    </div>
+    <label class="f">Notes</label><textarea id="k-notes" rows="2">${esc(k?.notes||'')}</textarea>
+    <div class="row" style="margin-top:14px"><button class="btn pri" id="k-save">Save</button><button class="btn" id="k-x">Cancel</button>
+    ${k?'<button class="btn red" id="k-del" style="margin-left:auto">Delete</button>':''}</div>`);
+  $('k-x').onclick=closeModal;
+  $('k-save').onclick=async()=>{
+    const row={id:k?.id, company_id:c.id, created_by:S.me.id, first_name:$('k-first').value.trim(), last_name:$('k-last').value.trim(),
+      email:$('k-email').value.trim(), phone:$('k-phone').value.trim(), title:$('k-title').value.trim(), city:$('k-city').value.trim(),
+      region:$('k-region').value.trim(), status:$('k-status').value, notes:$('k-notes').value.trim()};
+    if(!row.first_name && !row.email){ toast('Add at least a name or an email'); return; }
+    if(row.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(row.email)){ toast("That email doesn't look right"); return; }
+    const same=allContacts().find(x=>x.id!==k?.id && x.email && lc(x.email)===lc(row.email) && lc(fullName(x))===lc([row.first_name,row.last_name].filter(Boolean).join(' ')));
+    if(same){ toast(`${fullName(same)||same.email} is already in ${same._co.name}`); return; }
+    try{ await db.saveContact(row); closeModal(); await loadCompanies(); S.open[c.id]=true; renderLists(); toast('Saved'); }catch(e){ toast('Could not save: '+e.message); }
+  };
+  if(k) $('k-del').onclick=async()=>{ if(!confirm('Delete this contact?')) return;
+    try{ await db.deleteContact(k.id); closeModal(); await loadCompanies(); renderLists(); }catch(e){ toast('Could not delete: '+e.message); } };
+}
+
+/* ───────── import / export ───────── */
+function parseCSV(text){
+  const rows=[]; let row=[], cur='', q=false;
+  for(let i=0;i<text.length;i++){ const ch=text[i];
+    if(q){ if(ch==='"'){ if(text[i+1]==='"'){cur+='"';i++;} else q=false; } else cur+=ch; }
+    else if(ch==='"') q=true; else if(ch===','){ row.push(cur); cur=''; }
+    else if(ch==='\n'||ch==='\r'){ if(ch==='\r'&&text[i+1]==='\n') i++; row.push(cur); rows.push(row); row=[]; cur=''; }
+    else cur+=ch; }
+  if(cur||row.length){ row.push(cur); rows.push(row); }
+  return rows.filter(r=>r.some(x=>x.trim()));
+}
+const HEADERS={first_name:['first name','firstname','first'],last_name:['last name','lastname','last'],email:['email','email address','e-mail'],
+  company:['company','company name','account','account name'],phone:['phone','phone number','mobile'],title:['title','job title'],
+  city:['city'],region:['region','territory','area'],tier:['tier'],status:['status'],notes:['notes','note']};
+function rowsFromCSV(text){
+  const r=parseCSV(text); if(r.length<2) return [];
+  const h=r[0].map(x=>lc(x)); const idx={};
+  for(const [k,names] of Object.entries(HEADERS)) idx[k]=h.findIndex(x=>names.includes(x));
+  return r.slice(1).map(cols=>{ const o={}; for(const k in idx) o[k]=idx[k]>=0?(cols[idx[k]]||'').trim():''; return o; });
+}
+function rowsFromOldBuilder(){
+  try{ const d=JSON.parse(localStorage.getItem('mailmerge_contacts_v1')||'null'); if(!d||!d.contacts) return [];
+    return d.contacts.map(c=>({first_name:c.firstName||'',last_name:c.lastName||'',email:c.email||'',company:c.company||'',phone:c.phone||'',
+      title:c.title||'',city:c.city||'',region:c.region||'',tier:c.tier||'',status:c.status||'Active',notes:c.notes||''})); }catch(e){ return []; }
+}
+async function importRows(rows){
+  // merge: same email + same name = same person (skip). Different name on same email = shared inbox (keep).
+  const have=new Set(allContacts().map(k=>lc(k.email)+'|'+lc(fullName(k))));
+  const coByNorm={}; S.cos.forEach(c=>coByNorm[c.norm_name]=c);
+  let added=0, skipped=0, noCo=0; const toInsert=[];
+  for(const r of rows){
+    const name=(r.company||'').trim(); if(!name){ noCo++; continue; }
+    const key=lc(r.email)+'|'+lc([r.first_name,r.last_name].filter(Boolean).join(' '));
+    if(!r.email && !r.first_name){ skipped++; continue; }
+    if(have.has(key)){ skipped++; continue; }
+    have.add(key);
+    const n=normName(name);
+    if(!coByNorm[n]){ const id=await db.saveCompany({name,owner_id:S.me.id}); coByNorm[n]={id,name,norm_name:n}; }
+    toInsert.push({company_id:coByNorm[n].id, created_by:S.me.id, first_name:r.first_name||null, last_name:r.last_name||null,
+      email:r.email?lc(r.email):null, phone:r.phone||null, title:r.title||null, city:r.city||null, region:r.region||null,
+      tier:r.tier||null, status:r.status||'Active', notes:r.notes||null});
+    added++;
+  }
+  await db.insertContacts(toInsert);
+  await loadCompanies();
+  return {added,skipped,noCo};
+}
+function exportCSV(){
+  const cols=['First Name','Last Name','Email','Company','Phone','Title','City','Region','Tier','Status','Notes'];
+  const q=v=>{ v=String(v??''); return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v; };
+  const lines=[cols.join(',')].concat(allContacts().map(k=>[k.first_name,k.last_name,k.email,k._co.name,k.phone,k.title,k.city,k.region,k.tier,k.status,k.notes].map(q).join(',')));
+  const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/csv'}));
+  a.download=`SBP contacts ${today()}.csv`; a.click();
+}
+function importExportModal(){
+  const old=rowsFromOldBuilder(); const ro=readOnly();
+  openModal(`<h3>Import / Export</h3>
+    <p class="muted small">Same person twice (same email and same name) is merged. Different people on one email are kept as a shared inbox.</p>
+    ${ro?'':`${old.length?`<div class="card" style="margin:10px 0"><b>Your old list builder</b><div class="muted small">${old.length} contacts saved in this browser.</div><button class="btn pri sm" id="ie-old" style="margin-top:8px">Bring them in</button></div>`:''}
+    <div class="card" style="margin:10px 0"><b>CSV file</b><div class="muted small">Needs a Company column. Also reads First Name, Last Name, Email, Phone, Title, City, Region, Tier, Status, Notes.</div>
+      <input type="file" id="ie-file" accept=".csv,text/csv" style="margin-top:8px"></div>`}
+    <div class="card" style="margin:10px 0"><b>Export</b><div class="muted small">Download ${ro?'these':'your'} contacts as a CSV.</div><button class="btn sm" id="ie-exp" style="margin-top:8px">Download CSV</button></div>
+    <p class="small" id="ie-msg"></p>
+    <div class="row"><button class="btn" id="ie-x">Close</button></div>`);
+  $('ie-x').onclick=closeModal; $('ie-exp').onclick=exportCSV;
+  const run=async rows=>{ $('ie-msg').textContent='Importing...';
+    try{ const r=await importRows(rows); $('ie-msg').textContent=`Added ${r.added}. Skipped ${r.skipped} already here or empty.${r.noCo?` ${r.noCo} had no company and were left out.`:''}`; renderLists(); }
+    catch(e){ $('ie-msg').textContent='Import stopped: '+e.message; } };
+  if(!ro && $('ie-old')) $('ie-old').onclick=()=>run(old);
+  if(!ro) $('ie-file').onchange=e=>{ const f=e.target.files[0]; if(!f) return; const fr=new FileReader(); fr.onload=()=>{ const rows=rowsFromCSV(fr.result); if(!rows.length){ $('ie-msg').textContent='No rows found in that file.'; return; } run(rows); }; fr.readAsText(f); };
+}
+
+/* ───────── COMPOSE ───────── */
+const MERGE=[['First','{{First}}'],['Last','{{Last}}'],['Company','{{Company}}']];
+async function renderCompose(){
+  if(readOnly()){ S.viewOwner=S.me.id; await loadCompanies(); }
+  const C=S.compose;
+  const ks=allContacts().filter(k=>k.email && (!k.status||k.status==='Active'));
+  const regions=regionsOf(ks), q=lc(C.q);
+  const shown=ks.filter(k=>(!C.region||k.region===C.region) && (!q||lc(k._co.name).includes(q)||lc(fullName(k)).includes(q)||lc(k.email).includes(q)));
+  $('panel').innerHTML=`
+    <div class="card"><h3>1. Who gets it</h3>
+      <div class="row" style="margin-bottom:8px">
+        <input type="text" id="cp-q" class="grow" placeholder="Filter by company, name or email" value="${esc(C.q)}">
+        <select id="cp-region" style="max-width:180px"><option value="">All regions</option>${regions.map(r=>`<option ${r===C.region?'selected':''}>${esc(r)}</option>`).join('')}</select>
+        <button class="btn sm" id="cp-all">Select shown</button><button class="btn sm" id="cp-none">Clear</button>
+      </div>
+      <div class="pick" id="cp-pick">${shown.map(k=>`<label class="pr"><input type="checkbox" data-id="${k.id}" ${C.sel.has(k.id)?'checked':''}>
+        <span><b>${esc(fullName(k)||'(no name)')}</b> · ${esc(k._co.name)}</span><span class="e">${esc(k.email)}${k.region?` · ${esc(k.region)}`:''}</span></label>`).join('')||'<div class="pr muted">No contacts match.</div>'}</div>
+      <div class="small muted" style="margin-top:6px"><b id="cp-count">${C.sel.size}</b> selected. Contacts with no email or not Active are left out.</div>
+    </div>
+    <div class="card"><h3>2. Write the email</h3>
+      <label class="f">Subject</label><input type="text" id="cp-subj" value="${esc(C.subject)}" placeholder="e.g. December pricing for {{Company}}">
+      <label class="f">Body</label>
+      <div class="toolbar">
+        <button data-cmd="bold"><b>B</b></button><button data-cmd="italic"><i>I</i></button><button data-cmd="underline"><u>U</u></button>
+        <button data-cmd="insertUnorderedList">• List</button><button data-cmd="link">Link</button><button data-cmd="image">Image</button>
+        <span class="sep"></span>${MERGE.map(([l,t])=>`<button class="mf" data-merge="${t}">+ ${l}</button>`).join('')}
+      </div>
+      <div id="editor" contenteditable="true">${C.html||'<p>Hello {{First}},</p><p><br></p>'}</div>
+      <input type="file" id="cp-img" accept="image/*" class="hidden">
+      <div class="small muted" style="margin-top:6px">Your signature is added at the bottom automatically.</div>
+      <div class="sigprev">${sigHTML(S.me)}</div>
+      <label class="row small" style="margin-top:12px;gap:8px"><input type="checkbox" id="cp-attach" ${C.attach?'checked':''}> Attach the same file(s) to every email. You'll pick them when the script runs.</label>
+    </div>
+    <div class="card"><h3>3. Check names</h3><div id="cp-checks"></div></div>
+    <div class="card"><h3>4. Generate</h3>
+      <div id="cp-ready" class="small"></div>
+      <button class="btn pri" id="cp-gen" style="margin-top:8px">Generate script</button>
+      <div class="small muted" style="margin-top:12px">
+        <div class="step"><b>1</b><span>Double-click the downloaded file. It opens in Script Editor. Press the Run button (▶).</span></div>
+        <div class="step"><b>2</b><span>It makes 2 test drafts in Outlook: the first contact, and one from a different company. Check both.</span></div>
+        <div class="step"><b>3</b><span>Click Send all, or Cancel. The test drafts are deleted either way.</span></div>
+        <div class="step"><b>!</b><span>First time only: if your Mac asks to let Script Editor control Microsoft Outlook, click Allow. Needs Legacy Outlook.</span></div>
+      </div>
+    </div>`;
+  const syncSel=()=>{ document.querySelectorAll('#cp-pick input').forEach(cb=>cb.checked=C.sel.has(cb.dataset.id)); $('cp-count').textContent=C.sel.size; drawChecks(); };
+  $('cp-q').oninput=e=>{ C.q=e.target.value; saveDraft(); const p=e.target.selectionStart; renderCompose().then(()=>{ $('cp-q').focus(); $('cp-q').setSelectionRange(p,p); }); };
+  $('cp-region').onchange=e=>{ C.region=e.target.value; saveDraft(); renderCompose(); };
+  $('cp-all').onclick=()=>{ shown.forEach(k=>C.sel.add(k.id)); syncSel(); };
+  $('cp-none').onclick=()=>{ C.sel.clear(); syncSel(); };
+  $('cp-pick').onchange=e=>{ const id=e.target.dataset.id; if(!id) return; e.target.checked?C.sel.add(id):C.sel.delete(id); $('cp-count').textContent=C.sel.size; drawChecks(); };
+  $('cp-subj').oninput=e=>{ C.subject=e.target.value; drawChecks(); };
+  $('cp-attach').onchange=e=>{ C.attach=e.target.checked; };
+  const ed=$('editor');
+  ed.addEventListener('input',()=>{ C.html=ed.innerHTML; drawChecks(); });
+  ed.addEventListener('paste',e=>{ // keep pastes clean: plain text with line breaks
+    e.preventDefault(); const t=(e.clipboardData||window.clipboardData).getData('text/plain');
+    document.execCommand('insertHTML',false,esc(t).replace(/\r?\n/g,'<br>')); });
+  document.querySelector('.toolbar').onclick=async e=>{
+    const b=e.target.closest('button'); if(!b) return; e.preventDefault(); ed.focus();
+    if(b.dataset.merge){ document.execCommand('insertText',false,b.dataset.merge); }
+    else if(b.dataset.cmd==='link'){ const u=prompt('Link address (https://...)'); if(u) document.execCommand('createLink',false,/^https?:|^mailto:/.test(u)?u:'https://'+u); }
+    else if(b.dataset.cmd==='image'){ $('cp-img').click(); }
+    else document.execCommand(b.dataset.cmd,false,null);
+    C.html=ed.innerHTML; drawChecks();
+  };
+  $('cp-img').onchange=async e=>{ const f=e.target.files[0]; e.target.value=''; if(!f) return;
+    toast('Uploading image...'); try{ const url=await uploadCompressed(f); ed.focus(); document.execCommand('insertHTML',false,`<img src="${url}" width="600" style="max-width:100%;height:auto;display:block" alt="">`); C.html=ed.innerHTML; toast('Image added'); }
+    catch(err){ toast('Image upload failed: '+err.message); } };
+  $('cp-gen').onclick=generate;
+  if(!Object.keys(C.lastPicks).length){ try{ (await db.picks(S.me.id)).forEach(p=>C.lastPicks[p.email]=p.contact_ids||[]); }catch(e){} }
+  drawChecks();
+}
+function saveDraft(){ const ed=$('editor'); if(ed) S.compose.html=ed.innerHTML; const s=$('cp-subj'); if(s) S.compose.subject=s.value; }
+
+async function uploadCompressed(file){
+  const img=await new Promise((res,rej)=>{ const i=new Image(); i.onload=()=>res(i); i.onerror=()=>rej(new Error('not an image')); i.src=URL.createObjectURL(file); });
+  const max=1200, sc=Math.min(1,max/img.naturalWidth);
+  const c=document.createElement('canvas'); c.width=Math.round(img.naturalWidth*sc); c.height=Math.round(img.naturalHeight*sc);
+  const x=c.getContext('2d'); const png=/png$/i.test(file.type) && file.size<400000;
+  if(!png){ x.fillStyle='#fff'; x.fillRect(0,0,c.width,c.height); }
+  x.drawImage(img,0,0,c.width,c.height);
+  const blob=await new Promise(r=>c.toBlob(r, png?'image/png':'image/jpeg', 0.82));
+  return await db.uploadImage(S.me.id, blob, png?'png':'jpg');
+}
+
+function selectedContacts(){ return allContacts().filter(k=>S.compose.sel.has(k.id) && k.email); }
+
+/* Build the send list: one entry per (email, person). For shared inboxes only the ticked people. */
+function buildRecipients(){
+  const C=S.compose, sel=selectedContacts(), groups=inboxGroups(sel), out=[], problems=[];
+  const sharedEmails=Object.keys(groups).filter(e=>groups[e].length>1 || allContacts().filter(k=>k.email===e).length>1);
+  Object.keys(groups).forEach(e=>{
+    const all=allContacts().filter(k=>k.email===e);
+    if(all.length>1){
+      const ids=C.inboxPick[e]; const picked=all.filter(k=>ids && ids.includes(k.id));
+      if(!picked.length) problems.push(`Pick who ${e} is addressed to.`);
+      picked.forEach(k=>out.push(k));
+    } else out.push(groups[e][0]);
+  });
+  return {out, sharedEmails, problems};
+}
+
+function drawChecks(){
+  const C=S.compose; const box=$('cp-checks'); if(!box) return;
+  const sel=selectedContacts(); const groups=inboxGroups(sel);
+  const shared=Object.keys(groups).filter(e=>allContacts().filter(k=>k.email===e).length>1);
+  const usesFirst=/\{\{First\}\}/.test((C.html||'')+(C.subject||''));
+  let html='';
+  if(shared.length){
+    html+=`<p class="small muted" style="margin-top:0">These inboxes are shared by more than one person. Tick who gets an email. Each ticked name gets its own email.</p>`;
+    shared.forEach(e=>{
+      const all=allContacts().filter(k=>k.email===e); const ids=C.inboxPick[e]||[];
+      const last=(C.lastPicks[e]||[]).map(id=>all.find(k=>k.id===id)).filter(Boolean).map(k=>fullName(k)||'(no name)');
+      html+=`<div class="inbox" data-email="${esc(e)}"><div class="hd">${esc(e)} <span class="muted small">· ${esc(all[0]._co.name)}</span></div>
+        ${all.map(k=>`<label><input type="checkbox" data-k="${k.id}" ${ids.includes(k.id)?'checked':''}> ${esc(fullName(k)||'(no name)')}</label>`).join('')}
+        ${last.length?`<div class="small muted" style="margin-top:4px">Last time: ${esc(last.join(', '))}</div>`:''}</div>`;
+    });
+  }
+  const {out}=buildRecipients();
+  const missing=out.filter(k=>!lc(k.first_name)).length;
+  if(usesFirst && missing){
+    html+=`<div class="banner warn" style="margin-top:8px">${missing} recipient${missing>1?'s have':' has'} no first name. Type what to use instead, or fix them in Lists.
+      <input type="text" id="cp-fb" value="${esc(C.fallback)}" placeholder="e.g. there" style="margin-top:6px;max-width:240px"></div>`;
+  }
+  if(!html) html='<p class="small muted" style="margin:0">Nothing to check. No shared inboxes or missing names in this send.</p>';
+  box.innerHTML=html;
+  box.querySelectorAll('.inbox input').forEach(cb=>cb.onchange=()=>{
+    const e=cb.closest('.inbox').dataset.email; const set=new Set(C.inboxPick[e]||[]);
+    cb.checked?set.add(cb.dataset.k):set.delete(cb.dataset.k); C.inboxPick[e]=[...set]; drawReady(); });
+  if($('cp-fb')) $('cp-fb').oninput=e=>{ C.fallback=e.target.value; drawReady(); };
+  drawReady();
+}
+function readiness(){
+  const C=S.compose; const {out,problems}=buildRecipients(); const issues=[...problems];
+  if(!out.length) issues.unshift('Pick at least one contact.');
+  if(!C.subject.trim()) issues.push('Add a subject.');
+  const text=($('editor')?.innerText||'').replace(/\{\{\w+\}\}/g,'').trim(); if(!text && !/<img/i.test(C.html||'')) issues.push('Write the email body.');
+  const usesFirst=/\{\{First\}\}/.test((C.html||'')+C.subject);
+  if(usesFirst && out.some(k=>!lc(k.first_name)) && !C.fallback.trim()) issues.push('Fill in the name to use when first name is blank.');
+  return {out,issues};
+}
+function drawReady(){
+  const {out,issues}=readiness(); const r=$('cp-ready'); if(!r) return;
+  const mins=Math.max(1,Math.round(out.length*SEND_GAP_SECONDS/60));
+  r.innerHTML=issues.length?`<div class="banner warn" style="margin:0">${issues.map(esc).join('<br>')}</div>`
+    :`<div class="banner info" style="margin:0"><b>${out.length} email${out.length>1?'s':''}</b> ready. Sending takes about ${mins} minute${mins>1?'s':''}. Keep the Mac awake.</div>`;
+  $('cp-gen').disabled=!!issues.length;
+}
+
+/* ───────── AppleScript generator ───────── */
+function asciiHTML(s){ // non-ASCII to HTML entities so the script file stays plain
+  return s.replace(/[\u0080-￿]/g,c=>'&#'+c.charCodeAt(0)+';');
+}
+function asStr(s){ return '"'+String(s??'').replace(/\\/g,'\\\\').replace(/"/g,'\\"').replace(/\r?\n|\r/g,' ')+'"'; }
+function plainSubject(s){ return s.replace(/[‘’]/g,"'").replace(/[“”]/g,'"').replace(/[–—]/g,'-'); }
+function htmlName(s){ return asciiHTML(esc(s)); }
+
+function orderRecipients(list){ // repeats of the same inbox go to the back so they land minutes apart
+  const seen=new Set(), first=[], later=[];
+  list.forEach(k=>{ (seen.has(k.email)?later:first).push(k); seen.add(k.email); });
+  return first.concat(later);
+}
+function testIndexes(list){
+  if(list.length<=1) return [1];
+  const j=list.findIndex(k=>k._co.id!==list[0]._co.id);
+  return [1, (j>0?j:1)+1];
+}
+function buildScript({recips, subject, bodyHTML, attach, fallback, repName}){
+  const body=asciiHTML(`<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px">${bodyHTML}</div>`);
+  const data=recips.map(k=>'{'+[ asStr(htmlName(k.first_name||fallback||'')), asStr(htmlName(k.last_name||'')), asStr(htmlName(k._co.name)),
+      asStr(k.email), asStr(fullName(k)||k.email), asStr(k.first_name||fallback||''), asStr(k.last_name||''), asStr(k._co.name)].join(', ')+'}');
+  const tests=testIndexes(recips);
+  return `-- SBP Mail Toolkit. Made ${new Date().toLocaleString()} for ${repName}.
+-- ${recips.length} emails. Needs Legacy Outlook. Press Run (the play button).
+-- This file has customer emails in it. Delete it after sending.
+
+property theSubject : ${asStr(plainSubject(subject))}
+property theBody : ${asStr(body)}
+property wantFiles : ${attach?'true':'false'}
+property gapSeconds : ${SEND_GAP_SECONDS}
+
+-- each: {first (html), last (html), company (html), email, display name, first, last, company}
+set recips to {${data.join(', ')}}
+set testIdx to {${tests.join(', ')}}
+
+on replaceText(t, a, b)
+	set AppleScript's text item delimiters to a
+	set p to text items of t
+	set AppleScript's text item delimiters to b
+	set t to p as text
+	set AppleScript's text item delimiters to ""
+	return t
+end replaceText
+
+on fillIn(t, r, asHTML)
+	if asHTML then
+		set t to my replaceText(t, "{{First}}", item 1 of r)
+		set t to my replaceText(t, "{{Last}}", item 2 of r)
+		set t to my replaceText(t, "{{Company}}", item 3 of r)
+	else
+		set t to my replaceText(t, "{{First}}", item 6 of r)
+		set t to my replaceText(t, "{{Last}}", item 7 of r)
+		set t to my replaceText(t, "{{Company}}", item 8 of r)
+	end if
+	return t
+end fillIn
+
+on makeMsg(r, theFiles)
+	set b to my fillIn(theBody, r, true)
+	set s to my fillIn(theSubject, r, false)
+	tell application "Microsoft Outlook"
+		set m to make new outgoing message with properties {subject:s, content:b}
+		make new recipient at m with properties {email address:{address:(item 4 of r), name:(item 5 of r)}}
+		repeat with f in theFiles
+			make new attachment at m with properties {file:(contents of f)}
+		end repeat
+	end tell
+	return m
+end makeMsg
+
+on removeMsgs(msgList)
+	repeat with m in msgList
+		try
+			tell application "Microsoft Outlook" to delete (contents of m)
+		end try
+	end repeat
+end removeMsgs
+
+set total to count of recips
+display dialog "Ready to send " & total & " emails." & return & return & "Subject: " & theSubject & return & return & "First I'll make " & (count of testIdx) & " test draft(s) for you to check. Nothing is sent yet." buttons {"Cancel", "Make test drafts"} default button "Make test drafts" with title "SBP Mail Toolkit"
+
+set theFiles to {}
+if wantFiles then
+	set theFiles to choose file with prompt "Pick the file(s) to attach to every email (hold Command to pick more than one)" with multiple selections allowed
+end if
+
+-- test drafts
+set testMsgs to {}
+with timeout of 600 seconds
+	repeat with n from 1 to count of testIdx
+		set i to item n of testIdx
+		set m to my makeMsg(item i of recips, theFiles)
+		set end of testMsgs to m
+		tell application "Microsoft Outlook" to open m
+	end repeat
+end timeout
+
+set testNames to ""
+repeat with n from 1 to count of testIdx
+	set i to item n of testIdx
+	set testNames to testNames & return & "  " & (item 5 of (item i of recips)) & " <" & (item 4 of (item i of recips)) & ">"
+end repeat
+
+try
+	display dialog "Check the test draft(s) Outlook just opened:" & testNames & return & return & "Names, company, images and attachments all right?" & return & return & "Send all " & total & "?" buttons {"Cancel", "Send all " & total} default button "Cancel" cancel button "Cancel" with title "SBP Mail Toolkit"
+on error number -128
+	my removeMsgs(testMsgs)
+	display dialog "Cancelled. Nothing was sent and the test drafts were deleted." buttons {"OK"} default button "OK" with title "SBP Mail Toolkit"
+	return
+end try
+my removeMsgs(testMsgs)
+
+-- send
+set sentCount to 0
+set failed to {}
+with timeout of 14400 seconds
+	repeat with r in recips
+		try
+			set m to my makeMsg(contents of r, theFiles)
+			tell application "Microsoft Outlook" to send m
+			set sentCount to sentCount + 1
+		on error errText
+			set end of failed to (item 4 of r) & " (" & errText & ")"
+		end try
+		delay gapSeconds
+	end repeat
+end timeout
+
+set msgText to (sentCount as text) & " of " & total & " emails sent."
+if (count of failed) > 0 then
+	set AppleScript's text item delimiters to return
+	set msgText to msgText & return & return & "These did not send:" & return & (failed as text)
+	set AppleScript's text item delimiters to ""
+end if
+set msgText to msgText & return & return & "You can delete this script file now."
+display dialog msgText buttons {"OK"} default button "OK" with title "SBP Mail Toolkit"
+`;
+}
+
+async function generate(){
+  saveDraft();
+  const {out,issues}=readiness(); if(issues.length){ drawReady(); return; }
+  const C=S.compose;
+  const recips=orderRecipients(out);
+  const html=(C.html||'')+sigHTML(S.me);
+  const script=buildScript({recips, subject:C.subject.trim(), bodyHTML:html, attach:C.attach, fallback:C.fallback.trim(), repName:S.me.full_name});
+  const blob=new Blob(['﻿'+script],{type:'text/plain;charset=utf-8'});
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
+  const slug=C.subject.replace(/\{\{\w+\}\}/g,'').replace(/[^a-z0-9]+/gi,' ').trim().slice(0,40).replace(/ /g,'-')||'email';
+  a.download=`SBP-${today()}-${slug}.applescript`; a.click();
+  toast('Script downloaded. Double-click it to open in Script Editor.',4000);
+  try{
+    const regs=[...new Set(recips.map(k=>k.region).filter(Boolean))];
+    await db.logCampaign({rep_id:S.me.id, subject:C.subject.trim(), list_label:regs.join(', ')||'Hand picked', recipient_count:recips.length});
+    const picks=Object.entries(C.inboxPick).filter(([e,ids])=>ids.length).map(([email,contact_ids])=>({rep_id:S.me.id,email,contact_ids,updated_at:new Date().toISOString()}));
+    await db.savePicks(picks); picks.forEach(p=>C.lastPicks[p.email]=p.contact_ids);
+  }catch(e){ console.warn('log failed',e); }
+  C.inboxPick={}; // pick fresh every send
+  drawChecks();
+}
+
+/* ───────── ADMIN ───────── */
+async function renderAdmin(){
+  $('panel').innerHTML='<div class="card muted">Loading...</div>';
+  let profiles,counts,camps,omap;
+  try{ [profiles,counts,camps,omap]=await Promise.all([db.allProfiles(),db.allCompanyCounts(),db.campaigns(),db.ownerMap()]); }
+  catch(e){ $('panel').innerHTML=`<div class="banner err">Could not load: ${esc(e.message)}</div>`; return; }
+  S.profiles=profiles;
+  const coOwner={}; counts.cos.forEach(c=>coOwner[c.id]=c.owner_id);
+  const per={}; profiles.forEach(p=>per[p.id]={co:0,k:0,nh:0});
+  counts.cos.forEach(c=>per[c.owner_id]&&per[c.owner_id].co++);
+  counts.ks.forEach(k=>{ const o=per[coOwner[k.company_id]]; if(o){ o.k++; if(!k.in_hubspot) o.nh++; } });
+  const pname=id=>{ const p=profiles.find(x=>x.id===id); return p?(p.full_name||p.email):'Unknown'; };
+  $('panel').innerHTML=`
+    <div class="card"><h3>Reps</h3>
+      <table class="t"><tr><th>Rep</th><th>Companies</th><th>Contacts</th>${HUBSPOT_SYNC_LIVE?'<th>Not in HubSpot</th>':''}<th>Role</th><th>Login</th><th></th></tr>
+      ${profiles.map(p=>`<tr><td><b>${esc(p.full_name||'(not set up yet)')}</b><div class="small muted">${esc(p.email)}</div></td>
+        <td>${per[p.id].co}</td><td>${per[p.id].k}</td>${HUBSPOT_SYNC_LIVE?`<td>${per[p.id].nh}</td>`:''}
+        <td>${p.role==='admin'?'<span class="pill">Admin</span>':'Rep'}</td>
+        <td>${p.active?'<span class="pill ok">On</span>':'<span class="pill red">Off</span>'}</td>
+        <td>${p.id===S.me.id?'':`<button class="btn sm" data-tog="${p.id}">${p.active?'Turn off':'Turn on'}</button> <button class="btn sm" data-view="${p.id}">View lists</button>`}</td></tr>`).join('')}
+      </table>
+      <p class="small muted">To add a rep: Supabase, then Authentication, then Users, then Add user, then Create new user. Enter their email and a temporary password, and tick Auto Confirm. Give them the password. They pick their own the first time they log in. To reset a password or fully remove someone, do it there too.</p>
+    </div>
+    <div class="card"><h3>Send log</h3>
+      ${camps.length?`<table class="t"><tr><th>When</th><th>Rep</th><th>Subject</th><th>List</th><th>Emails</th></tr>
+      ${camps.map(c=>`<tr><td class="small">${new Date(c.created_at).toLocaleString()}</td><td>${esc(pname(c.rep_id))}</td><td>${esc(c.subject)}</td><td class="small">${esc(c.list_label||'')}</td><td>${c.recipient_count}</td></tr>`).join('')}</table>
+      <p class="small muted">This records when a script was made. Outlook doesn't report back, so it can't confirm the rep ran it.</p>`:'<p class="muted small">No sends yet.</p>'}
+    </div>
+    <div class="card"><h3>HubSpot owners</h3>
+      <p class="small muted">Which HubSpot owner belongs to which rep. Reps whose HubSpot email matches their login are matched on their own. Add a row only for exceptions.</p>
+      <table class="t"><tr><th>HubSpot owner email</th><th>Rep</th><th></th></tr>
+      ${omap.map(o=>`<tr><td>${esc(o.hubspot_owner_email)}</td><td>${esc(pname(o.profile_id))}</td><td><button class="btn sm red" data-delom="${esc(o.hubspot_owner_email)}">Remove</button></td></tr>`).join('')}
+      <tr><td><input type="text" id="om-email" placeholder="owner@pacsurfaces.com"></td><td><select id="om-rep">${profiles.map(p=>`<option value="${p.id}">${esc(p.full_name||p.email)}</option>`).join('')}</select></td><td><button class="btn sm pri" id="om-add">Add</button></td></tr></table>
+      <div class="row" style="margin-top:10px"><button class="btn" disabled title="Comes with the HubSpot sync">Sync HubSpot now</button><span class="small muted">The HubSpot sync isn't connected yet.</span></div>
+    </div>`;
+  $('panel').onclick=async e=>{
+    const t=e.target;
+    if(t.dataset.tog){ const p=profiles.find(x=>x.id===t.dataset.tog);
+      if(!confirm(`${p.active?'Turn off':'Turn on'} ${p.full_name||p.email}?`)) return;
+      try{ await db.saveProfile(p.id,{active:!p.active}); renderAdmin(); }catch(err){ toast('Could not change: '+err.message); } }
+    else if(t.dataset.view){ S.viewOwner=t.dataset.view; S.open={}; await loadCompanies(); S.tab='lists'; render(); }
+    else if(t.dataset.delom){ try{ await db.delOwnerMap(t.dataset.delom); renderAdmin(); }catch(err){ toast(err.message); } }
+    else if(t.id==='om-add'){ const em=$('om-email').value.trim(); if(!em.includes('@')){ toast('Enter the HubSpot owner email'); return; }
+      try{ await db.setOwnerMap(em,$('om-rep').value); renderAdmin(); }catch(err){ toast(err.message); } }
+  };
+}
+
+boot();
