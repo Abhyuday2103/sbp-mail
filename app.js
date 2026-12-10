@@ -8,7 +8,8 @@ const SB_KEY = 'sb_publishable_FD8MNOxsYDUhZKLXzE182A_GIJ0b_3x';
 const SITE = 'https://abhyuday2103.github.io/sbp-mail/';
 const LOGO_URL = SITE + 'img/sbp-sig-logo.png';
 const HUBSPOT_SYNC_LIVE = false;   // turns on the "Not in HubSpot" reminders once the sync exists
-const SEND_GAP_SECONDS = 3;        // pause between sends, about 20 emails a minute
+const SEND_GAP_SECONDS = 3;
+const FILE_DAYS = 3;               // attachments and their download links last this many days        // pause between sends, about 20 emails a minute
 const DEMO = new URLSearchParams(location.search).has('demo');
 
 /* ───────── helpers ───────── */
@@ -77,6 +78,11 @@ const live = {
   },
   async insertContacts(rows){ for(let i=0;i<rows.length;i+=200){ const {error}=await sb.from('contacts').insert(rows.slice(i,i+200)); if(error) throw error; } },
   async deleteContact(id){ const {error}=await sb.from('contacts').delete().eq('id',id); if(error) throw error; },
+  async setRegion(ids, region){ for(let i=0;i<ids.length;i+=200){ const {error}=await sb.from('contacts').update({region:region||null, updated_at:new Date().toISOString()}).in('id',ids.slice(i,i+200)); if(error) throw error; } },
+  async cleanOldFiles(repId, days){
+    const {data,error}=await sb.storage.from('mail-files').list(repId,{limit:1000}); if(error||!data) return 0;
+    const cut=Date.now()-days*864e5; const old=data.filter(f=>f.created_at && Date.parse(f.created_at)<cut).map(f=>repId+'/'+f.name);
+    if(old.length) await sb.storage.from('mail-files').remove(old); return old.length; },
   async logCampaign(c){ const {error}=await sb.from('campaigns').insert(c); if(error) throw error; },
   async picks(repId){ const {data,error}=await sb.from('inbox_picks').select('*').eq('rep_id',repId); if(error) throw error; return data; },
   async savePicks(rows){ if(!rows.length) return; const {error}=await sb.from('inbox_picks').upsert(rows); if(error) throw error; },
@@ -137,6 +143,8 @@ const demo = (()=>{
       row.id=uid(); row.in_hubspot=false; d.contacts.push(row); save(d); return row.id; },
     async insertContacts(rows){ const d=load(); rows.forEach(r=>d.contacts.push({...r,id:uid(),in_hubspot:false})); save(d); },
     async deleteContact(id){ const d=load(); d.contacts=d.contacts.filter(k=>k.id!==id); save(d); },
+    async setRegion(ids,region){ const d=load(); d.contacts.forEach(k=>{ if(ids.includes(k.id)) k.region=region||null; }); save(d); },
+    async cleanOldFiles(){ return 0; },
     async logCampaign(c){ const d=load(); d.campaigns.unshift({...c,id:uid(),created_at:new Date().toISOString()}); save(d); },
     async picks(rep){ return load().picks.filter(p=>p.rep_id===rep); },
     async savePicks(rows){ const d=load(); rows.forEach(r=>{ d.picks=d.picks.filter(p=>!(p.rep_id===r.rep_id&&p.email===r.email)); d.picks.push(r); }); save(d); },
@@ -171,6 +179,8 @@ async function boot2(){
   try{ S.me=await db.profile(S.user.id); }catch(e){ $('app').innerHTML='<div class="banner err">Your profile could not load. Ask Abhi to check your invite.</div>'; return; }
   if(!S.me.active){ $('app').innerHTML='<div class="banner err">This login is turned off. Talk to GG.</div>'; return; }
   S.viewOwner=S.me.id;
+  loadDraft();
+  db.cleanOldFiles(S.me.id, FILE_DAYS).catch(()=>{}); // attachments are only needed until the script runs
   if(!S.me.full_name || !S.me.mobile){ renderProfile(true); return; }
   await loadCompanies();
   render();
@@ -306,6 +316,7 @@ function renderLists(){
       <input type="text" id="ls-q" class="grow" placeholder="Search company, name or email" value="${esc(S.q)}">
       <select id="ls-region" style="max-width:180px"><option value="">All regions</option>${regions.map(r=>`<option ${r===S.region?'selected':''}>${esc(r)}</option>`).join('')}</select>
       ${ro?'':`<button class="btn pri" id="ls-addco">+ Company</button>`}
+      ${ro?'':`<button class="btn" id="ls-regions">Regions</button>`}
       <button class="btn" id="ls-more">Import / Export</button>
     </div>
     <div id="ls-list">${vis.length?vis.map(({c,ks})=>coHTML(c,ks,ro)).join(''):`<div class="card muted">No companies yet. Use + Company, or Import / Export to bring in your old list.</div>`}</div>`;
@@ -314,6 +325,7 @@ function renderLists(){
   $('ls-region').onchange=e=>{ S.region=e.target.value; renderLists(); };
   if(!ro) $('ls-addco').onclick=()=>editCompany(null);
   $('ls-more').onclick=importExportModal;
+  if(!ro) $('ls-regions').onclick=regionsModal;
   $('ls-list').onclick=onListClick;
 }
 async function fillViewSelect(){
@@ -343,6 +355,37 @@ function onListClick(e){
   else if(act==='addk') editContact(c,null);
   else if(act==='editk') editContact(c,c.contacts.find(k=>k.id===e.target.closest('[data-k]').dataset.k));
   else if(act==='editco') editCompany(c);
+}
+/* Regions live only in the toolkit (never sent to HubSpot). Each rep shapes their own. */
+function regionsModal(){
+  const ks=allContacts(); const counts={}; ks.forEach(k=>{ const r=k.region||''; counts[r]=(counts[r]||0)+1; });
+  const names=Object.keys(counts).filter(Boolean).sort();
+  openModal(`<h3>Your regions</h3>
+    <p class="muted small">Regions are yours. They only live in the toolkit and never change HubSpot.</p>
+    <table class="t">${names.map(r=>`<tr><td><b>${esc(r)}</b> <span class="muted small">${counts[r]} contacts</span></td>
+      <td style="text-align:right;white-space:nowrap"><button class="btn sm" data-ren="${esc(r)}">Rename</button> <button class="btn sm red" data-del="${esc(r)}">Delete</button></td></tr>`).join('')}
+      ${counts['']?`<tr><td class="muted">No region <span class="small">${counts['']} contacts</span></td><td></td></tr>`:''}</table>
+    <h3 style="margin-top:16px;font-size:14px">Add companies to a region</h3>
+    <div class="row"><input type="text" id="rg-name" list="rg-list" placeholder="Region name, new or existing" class="grow"><datalist id="rg-list">${names.map(r=>`<option value="${esc(r)}">`).join('')}</datalist></div>
+    <input type="text" id="rg-q" placeholder="Search companies" style="margin-top:8px">
+    <div class="pick" id="rg-pick" style="margin-top:8px;max-height:240px"></div>
+    <div class="row" style="margin-top:12px"><button class="btn pri" id="rg-save">Set region</button><button class="btn" id="rg-x">Close</button><span class="small muted" id="rg-n"></span></div>`);
+  const picked=new Set();
+  const draw=()=>{ const q=lc($('rg-q').value);
+    $('rg-pick').innerHTML=S.cos.filter(c=>!q||lc(c.name).includes(q)).map(c=>{ const rs=[...new Set(c.contacts.map(k=>k.region).filter(Boolean))];
+      return `<label class="pr"><input type="checkbox" data-co="${c.id}" ${picked.has(c.id)?'checked':''}><span><b>${esc(c.name)}</b></span><span class="e">${rs.length?esc(rs.join(', ')):'No region'}</span></label>`; }).join('');
+    $('rg-n').textContent=picked.size?`${picked.size} compan${picked.size>1?'ies':'y'} picked`:''; };
+  draw(); $('rg-q').oninput=draw;
+  $('rg-pick').onchange=e=>{ const id=e.target.dataset.co; if(!id) return; e.target.checked?picked.add(id):picked.delete(id); draw(); };
+  $('rg-x').onclick=closeModal;
+  const apply=async(ids,region,msg)=>{ try{ await db.setRegion(ids,region); await loadCompanies(); closeModal(); renderLists(); toast(msg); }catch(e){ toast('Could not save: '+e.message); } };
+  $('rg-save').onclick=()=>{ const r=$('rg-name').value.trim(); if(!r){ toast('Type a region name'); return; } if(!picked.size){ toast('Pick at least one company'); return; }
+    const ids=S.cos.filter(c=>picked.has(c.id)).flatMap(c=>c.contacts.map(k=>k.id)); apply(ids,r,`${picked.size} compan${picked.size>1?'ies':'y'} set to ${r}`); };
+  document.querySelector('.modal').addEventListener('click',e=>{
+    const ren=e.target.dataset.ren, del=e.target.dataset.del;
+    if(ren){ const n=prompt(`Rename "${ren}" to:`,ren); if(!n||!n.trim()||n.trim()===ren) return; apply(ks.filter(k=>k.region===ren).map(k=>k.id),n.trim(),'Region renamed'); }
+    if(del){ if(!confirm(`Delete region "${del}"? Its ${counts[del]} contacts stay, with no region.`)) return; apply(ks.filter(k=>k.region===del).map(k=>k.id),null,'Region deleted'); }
+  });
 }
 function editCompany(c){
   openModal(`<h3>${c?'Edit company':'New company'}</h3>
@@ -489,7 +532,7 @@ async function renderCompose(){
         <span class="e">${esc(b.email)}${b.regions.length?` · ${esc(b.regions.join(', '))}`:''}</span></label>`).join('')||'<div class="pr muted">Nobody here yet. Pick a region above, or search.</div>'}</div>`:''}
       <div class="small muted" style="margin-top:6px">Contacts with no email or not Active are left out.</div>
     </div>
-    <div class="card"><h3>2. Write the email</h3>
+    <div class="card"><h3 class="row">2. Write the email <span class="small muted" style="font-weight:400">Saved on this device as you type</span><button class="btn sm" id="cp-new" style="margin-left:auto">New email</button></h3>
       <label class="f">Subject</label><input type="text" id="cp-subj" value="${esc(C.subject)}" placeholder="e.g. December pricing for {{Company}}">
       <label class="f">Body</label>
       <div class="toolbar" id="tb">
@@ -529,13 +572,14 @@ async function renderCompose(){
   $('cp-regions').onclick=e=>{ const b=e.target.closest('[data-region]'); if(!b) return; saveDraft(); const k=b.dataset.region;
     if(k==='__all'){ C.regions=C.regions.has('__all')?new Set():new Set(['__all']); }
     else { C.regions.delete('__all'); C.regions.has(k)?C.regions.delete(k):C.regions.add(k); }
-    C.off.clear(); renderCompose(); };
+    C.off.clear(); storeDraft(); renderCompose(); };
   $('cp-toggle').onclick=e=>{ e.preventDefault(); saveDraft(); C.showList=!C.showList; renderCompose(); };
   if($('cp-q')) $('cp-q').oninput=e=>{ C.q=e.target.value; saveDraft(); const p=e.target.selectionStart; renderCompose().then(()=>{ $('cp-q').focus(); $('cp-q').setSelectionRange(p,p); }); };
   if($('cp-pick')) $('cp-pick').onchange=e=>{ const em=e.target.dataset.email; if(!em) return; const b=inboxes.find(x=>x.email===em);
     if(e.target.checked){ C.off.delete(em); if(!inRegion(b)) C.extra.add(em); } else { C.off.add(em); C.extra.delete(em); }
-    const n=inboxes.filter(inboxOn).length; $('cp-count').textContent=n; drawChecks(); };
-  $('cp-subj').oninput=e=>{ C.subject=e.target.value; drawChecks(); };
+    const n=inboxes.filter(inboxOn).length; $('cp-count').textContent=n; drawChecks(); storeDraft(); };
+  $('cp-subj').oninput=e=>{ C.subject=e.target.value; drawChecks(); storeDraft(); };
+  $('cp-new').onclick=()=>{ if(confirm('Clear this email and start a new one?')) clearDraft(); };
   setupEditor();
   $('cp-gen').onclick=generate;
   if(!Object.keys(C.lastPicks).length){ try{ (await db.picks(S.me.id)).forEach(p=>C.lastPicks[p.email]=p.contact_ids||[]); }catch(e){} }
@@ -568,7 +612,7 @@ function setupEditor(){
   const restore=()=>{ const sel=getSelection();
     if(sel.rangeCount && ed.contains(sel.anchorNode)){ ed.focus({preventScroll:true}); return; } // selection still in the editor, use it
     ed.focus({preventScroll:true}); if(savedRange){ sel.removeAllRanges(); sel.addRange(savedRange); } };
-  const changed=()=>{ C.html=ed.innerHTML; drawChecks(); drawSize(); };
+  const changed=()=>{ C.html=ed.innerHTML; drawChecks(); drawSize(); storeDraft(); };
   ed.addEventListener('input',changed);
   ed.addEventListener('paste',e=>{ e.preventDefault(); const t=(e.clipboardData||window.clipboardData).getData('text/plain');
     document.execCommand('insertHTML',false,esc(t).replace(/\r?\n/g,'<br>')); });
@@ -601,7 +645,7 @@ function setupEditor(){
     for(const f of fs){
       if(f.size>25*1024*1024){ toast(f.name+' is over 25 MB. Too big to email.',4000); continue; }
       const item={name:f.name,size:f.size,path:null,busy:true}; C.files.push(item); drawFiles();
-      try{ item.path=await db.uploadFile(S.me.id,f); item.busy=false; }
+      try{ item.path=await db.uploadFile(S.me.id,f); item.busy=false; item.at=Date.now(); storeDraft(); }
       catch(err){ C.files=C.files.filter(x=>x!==item); toast('Could not attach '+f.name+': '+err.message,4000); }
       drawFiles();
     } };
@@ -612,7 +656,7 @@ function fmtMB(b){ return b>=1048576?(b/1048576).toFixed(1)+' MB':Math.max(1,Mat
 function drawFiles(){
   const C=S.compose, box=$('cp-files'); if(!box) return;
   box.innerHTML=C.files.length?`<div class="files">${C.files.map((f,i)=>`<span class="fchip">${ICON.clip} ${esc(f.name)} <span class="muted">${fmtMB(f.size)}${f.busy?' · uploading':''}</span><button data-rm="${i}" title="Remove">×</button></span>`).join('')}</div>`:'';
-  box.onclick=e=>{ const b=e.target.closest('[data-rm]'); if(!b) return; C.files.splice(+b.dataset.rm,1); drawFiles(); };
+  box.onclick=e=>{ const b=e.target.closest('[data-rm]'); if(!b) return; C.files.splice(+b.dataset.rm,1); drawFiles(); storeDraft(); };
   drawSize(); drawReady();
 }
 function emailBytes(){
@@ -647,7 +691,22 @@ function setupImageResize(ed, changed){
     const up=()=>{ h.removeEventListener('pointermove',mv); h.removeEventListener('pointerup',up); };
     h.addEventListener('pointermove',mv); h.addEventListener('pointerup',up); });
 }
-function saveDraft(){ const ed=$('editor'); if(ed) S.compose.html=ed.innerHTML; const s=$('cp-subj'); if(s) S.compose.subject=s.value; }
+function saveDraft(){ const ed=$('editor'); if(ed) S.compose.html=ed.innerHTML; const s=$('cp-subj'); if(s) S.compose.subject=s.value; storeDraft(); }
+const draftKey=()=>'sbpmail_draft_'+(S.me?S.me.id:'x');
+let draftTimer=null;
+function storeDraft(){ clearTimeout(draftTimer); draftTimer=setTimeout(()=>{ try{
+  const C=S.compose;
+  localStorage.setItem(draftKey(), JSON.stringify({subject:C.subject, html:C.html, fallback:C.fallback, regions:[...C.regions], off:[...C.off], extra:[...C.extra],
+    files:C.files.filter(f=>!f.busy && f.path).map(f=>({name:f.name,size:f.size,path:f.path,at:f.at||Date.now()})), savedAt:Date.now()}));
+}catch(e){} }, 400); }
+function loadDraft(){ try{
+  const d=JSON.parse(localStorage.getItem(draftKey())||'null'); if(!d) return; const C=S.compose;
+  C.subject=d.subject||''; C.html=d.html||''; C.fallback=d.fallback||'';
+  C.regions=new Set(d.regions||[]); C.off=new Set(d.off||[]); C.extra=new Set(d.extra||[]);
+  C.files=(d.files||[]).filter(f=>Date.now()-(f.at||0) < (FILE_DAYS*864e5 - 36e5)); // drop files about to be cleaned up
+}catch(e){} }
+function clearDraft(){ try{ localStorage.removeItem(draftKey()); }catch(e){}
+  Object.assign(S.compose,{subject:'',html:'',fallback:'',files:[],regions:new Set(),off:new Set(),extra:new Set(),inboxPick:{},q:'',showList:false}); renderCompose(); toast('Started a new email'); }
 
 async function uploadCompressed(file){
   const img=await new Promise((res,rej)=>{ const i=new Image(); i.onload=()=>res(i); i.onerror=()=>rej(new Error('not an image')); i.src=URL.createObjectURL(file); });
@@ -716,7 +775,7 @@ function drawChecks(){
   box.querySelectorAll('.inbox input').forEach(cb=>cb.onchange=()=>{
     const e=cb.closest('.inbox').dataset.email; const set=new Set(C.inboxPick[e]||[]);
     cb.checked?set.add(cb.dataset.k):set.delete(cb.dataset.k); C.inboxPick[e]=[...set]; drawReady(); });
-  if($('cp-fb')) $('cp-fb').oninput=e=>{ C.fallback=e.target.value; drawReady(); };
+  if($('cp-fb')) $('cp-fb').oninput=e=>{ C.fallback=e.target.value; drawReady(); storeDraft(); };
   drawReady();
 }
 function readiness(){
@@ -767,7 +826,7 @@ function buildScript({recips, subject, bodyHTML, files, fallback, repName}){
 
 property theSubject : ${asStr(plainSubject(subject))}
 property theBody : ${asStr(body)}
--- attachments: {file name, download link}. Links stop working 7 days after this file was made.
+-- attachments: {file name, download link}. Links stop working ${FILE_DAYS} days after this file was made.
 set fileList to {${files.map(f=>'{'+asStr(f.name)+', '+asStr(f.url)+'}').join(', ')}}
 property gapSeconds : ${SEND_GAP_SECONDS}
 
@@ -831,7 +890,7 @@ if (count of fileList) > 0 then
 			do shell script "curl -sfL --max-time 120 -o " & quoted form of fp & " " & quoted form of (item 2 of f)
 			set end of theFiles to (POSIX file fp) as alias
 		on error
-			display dialog "Could not download the attachment " & (item 1 of f) & "." & return & return & "The links expire 7 days after the script is made. Make a new script in the toolkit." buttons {"OK"} default button "OK" with title "SBP Mail Toolkit"
+			display dialog "Could not download the attachment " & (item 1 of f) & "." & return & return & "The links expire ${FILE_DAYS} days after the script is made. Make a new script in the toolkit." buttons {"OK"} default button "OK" with title "SBP Mail Toolkit"
 			return
 		end try
 	end repeat
@@ -897,7 +956,7 @@ async function generate(){
   const recips=orderRecipients(out);
   const html=(C.html||'')+sigHTML(S.me);
   let files=[];
-  try{ files=await Promise.all(C.files.map(async f=>({name:f.name, url:await db.signedUrl(f.path, 7*24*3600)}))); }
+  try{ files=await Promise.all(C.files.map(async f=>({name:f.name, url:await db.signedUrl(f.path, FILE_DAYS*24*3600)}))); }
   catch(e){ toast('Could not get attachment links: '+e.message,4000); return; }
   const script=buildScript({recips, subject:C.subject.trim(), bodyHTML:html, files, fallback:C.fallback.trim(), repName:S.me.full_name});
   const blob=new Blob(['﻿'+script],{type:'text/plain;charset=utf-8'});
