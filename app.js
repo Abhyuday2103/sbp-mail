@@ -178,6 +178,8 @@ function renderLogin(){
     <input type="password" id="lg-pw" placeholder="Password" autocomplete="current-password" style="margin-top:8px">
     <button class="btn pri" id="lg-go" style="width:100%;margin-top:10px">Log in</button>
     <p class="muted small" id="lg-msg">Forgot your password? Ask Abhi or GG to reset it.</p></div>`;
+  const hp=new URLSearchParams(location.hash.slice(1)||location.search.slice(1));
+  if(hp.get('error_description')){ $('lg-msg').textContent='That link did not work ('+hp.get('error_description').replace(/\+/g,' ')+'). Ask Abhi or GG for a password instead.'; history.replaceState(null,'',location.pathname); }
   const go=async()=>{
     const e=lc($('lg-email').value), pw=$('lg-pw').value; if(!e.includes('@')||!pw){ $('lg-msg').textContent='Enter your email and password.'; return; }
     $('lg-go').disabled=true; $('lg-msg').textContent='Logging in...';
