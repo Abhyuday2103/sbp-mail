@@ -7,7 +7,7 @@ const SB_URL = 'https://nglfnbzfpvapoeuqayrz.supabase.co';
 const SB_KEY = 'sb_publishable_FD8MNOxsYDUhZKLXzE182A_GIJ0b_3x';
 const SITE = 'https://abhyuday2103.github.io/sbp-mail/';
 const LOGO_URL = SITE + 'img/sbp-sig-logo.png';
-const HUBSPOT_SYNC_LIVE = false;   // turns on the "Not in HubSpot" reminders once the sync exists
+let HUBSPOT_SYNC_LIVE = false;     // turns on once a HubSpot sync has worked at least once
 const SEND_GAP_SECONDS = 3;
 const FILE_DAYS = 3;               // attachments and their download links last this many days        // pause between sends, about 20 emails a minute
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -107,6 +107,12 @@ const live = {
     if(error) throw error; return path;
   },
   async signedUrl(path, secs){ const {data,error}=await sb.storage.from('mail-files').createSignedUrl(path, secs); if(error) throw error; return data.signedUrl; },
+  async lastSyncs(n){ const {data,error}=await sb.from('sync_runs').select('*').order('ran_at',{ascending:false}).limit(n||1); if(error) return []; return data; },
+  async anySyncOk(){ const {data}=await sb.from('sync_runs').select('id').eq('ok',true).limit(1); return !!(data&&data.length); },
+  async requestSync(){ const {error}=await sb.rpc('request_sync'); if(error) throw error; },
+  async pushContact(id){ const {data,error}=await sb.functions.invoke('hubspot',{body:{action:'push',contact_id:id}});
+    if(error){ let msg=error.message; try{ const j=await error.context.json(); msg=j.error||msg; }catch(e){} throw new Error(msg); } return data; },
+  async unassigned(){ const {data,error}=await sb.from('companies').select('id,name,hubspot_owner_email').is('owner_id',null).not('hubspot_id','is',null).limit(2000); if(error) return []; return data; },
   async allProfiles(){ const {data,error}=await sb.from('profiles').select('*').order('full_name'); if(error) throw error; return data; },
   async allCompanyCounts(){
     const cos=await fetchAll(()=>sb.from('companies').select('id,owner_id'));
@@ -159,6 +165,8 @@ const demo = (()=>{
     async uploadImage(rep, blob){ return await new Promise(res=>{ const fr=new FileReader(); fr.onload=()=>res(fr.result); fr.readAsDataURL(blob); }); },
     async uploadFile(rep,file){ return 'demo/'+file.name; },
     async signedUrl(path){ return 'https://example.com/'+encodeURIComponent(path); },
+    async lastSyncs(){ return []; }, async anySyncOk(){ return false; }, async requestSync(){ throw new Error('Not in demo'); },
+    async pushContact(){ return {skipped:'demo'}; }, async unassigned(){ return []; },
     async allProfiles(){ return load().profiles; },
     async allCompanyCounts(){ const d=load(); return {cos:d.companies, ks:d.contacts}; },
     async campaigns(){ return load().campaigns; },
@@ -188,6 +196,7 @@ async function boot2(){
   if(!S.me.active){ $('app').innerHTML='<div class="banner err">This login is turned off. Talk to GG.</div>'; return; }
   S.viewOwner=S.me.id;
   loadDraft();
+  try{ HUBSPOT_SYNC_LIVE=await db.anySyncOk(); }catch(e){}
   db.cleanOldFiles(S.me.id, FILE_DAYS).catch(()=>{}); // attachments are only needed until the script runs
   if(!S.me.full_name || !S.me.mobile){ renderProfile(true); return; }
   await loadCompanies();
@@ -303,7 +312,8 @@ function renderLists(){
   const ro=readOnly(), ks=allContacts();
   const shared=Object.values(inboxGroups(ks)).filter(a=>a.length>1).length;
   const noEmail=ks.filter(k=>!k.email).length;
-  const notHS=ks.filter(k=>!k.in_hubspot).length;
+  const hsEmails=new Set(ks.filter(k=>k.in_hubspot&&k.email).map(k=>lc(k.email)));
+  const notHS=ks.filter(k=>!k.in_hubspot && !(k.email && hsEmails.has(lc(k.email))) && k.status!=='Removed in HubSpot').length;
   const regions=regionsOf(ks);
   const q=lc(S.q);
   const vis=S.cos.map(c=>({c, ks:c.contacts.filter(k=>(!S.region||k.region===S.region) &&
@@ -350,8 +360,8 @@ function coHTML(c,ks,ro){
       <span class="ct">${ks.length} contact${ks.length===1?'':'s'} ${open?'▾':'▸'}</span></div>
     ${open?`<div class="co-b">${ks.map(k=>{
       const sharedN=k.email&&groups[k.email]?groups[k.email].length:0;
-      return `<div class="ct-row" data-k="${k.id}"><span class="n">${esc(fullName(k)||'(no name)')}</span>
-        <span class="e">${k.email?esc(k.email):'<span class="pill red">No email</span>'}${sharedN>1?`<span class="pill">Shared inbox · ${sharedN}</span>`:''}${k.region?`<span class="pill">${esc(k.region)}</span>`:''}${k.status&&k.status!=='Active'?`<span class="pill warn">${esc(k.status)}</span>`:''}</span>
+      return `<div class="ct-row${k.status==='Removed in HubSpot'?' gone':''}" data-k="${k.id}"><span class="n">${esc(fullName(k)||'(no name)')}</span>
+        <span class="e">${k.email?esc(k.email):'<span class="pill red">No email</span>'}${sharedN>1?`<span class="pill">Shared inbox · ${sharedN}</span>`:''}${k.region?`<span class="pill">${esc(k.region)}</span>`:''}${k.status&&k.status!=='Active'?`<span class="pill warn">${esc(k.status)}</span>`:''}${HUBSPOT_SYNC_LIVE&&!k.in_hubspot&&k.status!=='Removed in HubSpot'?'<span class="pill warn">Not in HubSpot</span>':''}</span>
         ${ro?'':`<span class="acts"><button class="btn sm" data-act="editk">Edit</button></span>`}</div>`;}).join('')}
       ${ro?'':`<div class="row" style="margin-top:8px"><button class="btn sm" data-act="addk">+ Contact</button><button class="btn sm" data-act="editco">Edit company</button></div>`}</div>`:''}</div>`;
 }
@@ -425,7 +435,7 @@ function editContact(c,k){
       <div><label class="f">Title</label><input type="text" id="k-title" value="${esc(k?.title||'')}"></div>
       <div><label class="f">City</label><input type="text" id="k-city" value="${esc(k?.city||'')}"></div>
       <div><label class="f">Region</label><input type="text" id="k-region" list="k-regions" value="${esc(k?.region||'')}"><datalist id="k-regions">${regions.map(r=>`<option value="${esc(r)}">`).join('')}</datalist></div>
-      <div><label class="f">Status</label><select id="k-status">${['Active','Left company','Bounced','Do not email'].map(s=>`<option ${s===(k?.status||'Active')?'selected':''}>${s}</option>`).join('')}</select></div>
+      <div><label class="f">Status</label><select id="k-status">${['Active','Left company','Bounced','Do not email',...(k?.status==='Removed in HubSpot'?['Removed in HubSpot']:[])].map(s=>`<option ${s===(k?.status||'Active')?'selected':''}>${s}</option>`).join('')}</select></div>
     </div>
     <label class="f">Notes</label><textarea id="k-notes" rows="2">${esc(k?.notes||'')}</textarea>
     <div class="row" style="margin-top:14px"><button class="btn pri" id="k-save">Save</button><button class="btn" id="k-x">Cancel</button>
@@ -439,7 +449,13 @@ function editContact(c,k){
     if(row.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(row.email)){ toast("That email doesn't look right"); return; }
     const same=allContacts().find(x=>x.id!==k?.id && x.email && lc(x.email)===lc(row.email) && lc(fullName(x))===lc([row.first_name,row.last_name].filter(Boolean).join(' ')));
     if(same){ toast(`${fullName(same)||same.email} is already in ${same._co.name}`); return; }
-    try{ await db.saveContact(row); closeModal(); await loadCompanies(); S.open[c.id]=true; renderLists(); toast('Saved'); }catch(e){ toast('Could not save: '+e.message); }
+    let id;
+    try{ id=await db.saveContact(row); closeModal(); await loadCompanies(); S.open[c.id]=true; renderLists(); }catch(e){ toast('Could not save: '+e.message); return; }
+    if(k && k.hubspot_id){ // details go to HubSpot too; blanks never do
+      toast('Saved. Updating HubSpot...');
+      try{ const r=await db.pushContact(id); toast(r&&r.pushed?'Saved here and in HubSpot':'Saved'); }
+      catch(e){ toast('Saved here, but HubSpot did not take it: '+e.message, 6000); }
+    } else toast(HUBSPOT_SYNC_LIVE?'Saved. Add this contact in HubSpot too.':'Saved', HUBSPOT_SYNC_LIVE?4000:2600);
   };
   if(k) $('k-del').onclick=async()=>{ if(!confirm('Delete this contact?')) return;
     try{ await db.deleteContact(k.id); closeModal(); await loadCompanies(); renderLists(); }catch(e){ toast('Could not delete: '+e.message); } };
@@ -1060,6 +1076,17 @@ async function generate(){
 }
 
 /* ───────── ADMIN ───────── */
+async function drawSyncPanel(){
+  const box=$('ad-sync'); if(!box) return;
+  const runs=await db.lastSyncs(5), last=runs[0], un=await db.unassigned();
+  const ago=d=>{ const m=Math.round((Date.now()-Date.parse(d))/60000); return m<60?m+' min ago':Math.round(m/60)+' hr ago'; };
+  const byOwner={}; un.forEach(c=>{ const k=c.hubspot_owner_email||'(no owner in HubSpot)'; byOwner[k]=(byOwner[k]||0)+1; });
+  box.innerHTML=`${!last?'<div class="banner info">HubSpot sync has not run yet. It runs every hour, or press Sync now.</div>'
+    : last.ok?`<div class="banner info">Last HubSpot sync ${ago(last.ran_at)}: ${last.counts?`${last.counts.companies} companies, ${last.counts.contacts} contacts, ${last.counts.moved} moved, ${last.counts.new_contacts} new contacts, ${last.counts.removed} removed in HubSpot`:'done'}.</div>`
+    : `<div class="banner err"><b>HubSpot sync stopped</b> (${ago(last.ran_at)}): ${esc(last.message||'')}</div>`}
+    ${Object.keys(byOwner).length?`<div class="banner warn">${un.length} HubSpot compan${un.length>1?'ies have':'y has'} an owner with no toolkit login, so no rep sees them: ${Object.entries(byOwner).map(([e,n])=>`${esc(e)} (${n})`).join(', ')}. Add a row above if that owner is a rep.</div>`:''}
+    <button class="btn pri" id="sync-now">Sync HubSpot now</button> <span class="small muted">Runs on its own every hour.</span>`;
+}
 async function renderAdmin(){
   $('panel').innerHTML='<div class="card muted">Loading...</div>';
   let profiles,counts,camps,omap;
@@ -1092,10 +1119,16 @@ async function renderAdmin(){
       <table class="t"><tr><th>HubSpot owner email</th><th>Rep</th><th></th></tr>
       ${omap.map(o=>`<tr><td>${esc(o.hubspot_owner_email)}</td><td>${esc(pname(o.profile_id))}</td><td><button class="btn sm red" data-delom="${esc(o.hubspot_owner_email)}">Remove</button></td></tr>`).join('')}
       <tr><td><input type="text" id="om-email" placeholder="owner@pacsurfaces.com"></td><td><select id="om-rep">${profiles.map(p=>`<option value="${p.id}">${esc(p.full_name||p.email)}</option>`).join('')}</select></td><td><button class="btn sm pri" id="om-add">Add</button></td></tr></table>
-      <div class="row" style="margin-top:10px"><button class="btn" disabled title="Comes with the HubSpot sync">Sync HubSpot now</button><span class="small muted">The HubSpot sync isn't connected yet.</span></div>
+      <div id="ad-sync" style="margin-top:12px"></div>
     </div>`;
+  drawSyncPanel();
   $('panel').onclick=async e=>{
     const t=e.target;
+    if(t.id==='sync-now'){ t.disabled=true; t.textContent='Syncing...';
+      try{ const before=(await db.lastSyncs(1))[0]?.id; await db.requestSync();
+        for(let i=0;i<40;i++){ await new Promise(r=>setTimeout(r,4000)); const l=(await db.lastSyncs(1))[0]; if(l && l.id!==before){ break; } }
+      }catch(err){ toast('Could not start the sync: '+err.message,5000); }
+      drawSyncPanel(); return; }
     if(t.dataset.tog){ const p=profiles.find(x=>x.id===t.dataset.tog);
       if(!confirm(`${p.active?'Turn off':'Turn on'} ${p.full_name||p.email}?`)) return;
       try{ await db.saveProfile(p.id,{active:!p.active}); renderAdmin(); }catch(err){ toast('Could not change: '+err.message); } }
