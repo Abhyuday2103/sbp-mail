@@ -232,10 +232,9 @@ function sigHTML(p){
   return `<table cellpadding="0" cellspacing="0" border="0" style="font-family:Arial,Helvetica,sans-serif;border-collapse:collapse;margin-top:16px"><tr>`+
   `<td style="padding:0 18px 0 0;vertical-align:middle;border-right:1px solid #4a6fa5"><img src="${LOGO_URL}" width="150" alt="Surfaces By Pacific" style="display:block;border:0"></td>`+
   `<td style="padding:0 0 0 18px;vertical-align:top;font-family:Arial,Helvetica,sans-serif">`+
-  `<div style="font-size:20px;font-weight:bold;color:#3f5f8a">${esc(p.full_name)}</div>`+
-  `<div style="font-size:13px;font-style:italic;color:#9a9a9a;margin-bottom:12px">${esc(p.title||'')}</div>`+
-  `<div style="font-size:15px;font-weight:bold;color:#9a9a9a">Surfaces By Pacific - Chicago, IL</div>`+
-  `<div style="font-size:13px;font-style:italic;color:#9a9a9a;margin-bottom:10px">Elevating Spaces. Enriching Lives.</div>`+
+  `<div style="font-size:20px;font-weight:bold;color:#3f5f8a;margin-bottom:6px">${esc(p.full_name)}</div>`+
+  `<div style="font-size:16px;color:#8a8a8a">Surfaces by Pacific - Chicago IL</div>`+
+  `<div style="font-size:12px;font-style:italic;color:#9a9a9a;margin-bottom:12px">Elevating Spaces. Enriching Lives.</div>`+
   line('Mobile',p.mobile)+line('Office',p.office)+
   `<div style="font-size:15px;color:#8a8a8a;line-height:26px;margin-bottom:10px">Email: <a href="mailto:${esc(p.email)}" style="color:#222;text-decoration:none">${esc(p.email)}</a></div>`+
   extra+
@@ -249,7 +248,7 @@ function renderProfile(first){
     <p class="muted small">This builds the signature on every email you send. The SBP logo is added for you.</p>
     <div class="grid2">
       <div><label class="f">Full name</label><input type="text" id="pf-name" value="${esc(p.full_name||'')}"></div>
-      <div><label class="f">Title</label><input type="text" id="pf-title" value="${esc(p.title||'Account Manager')}"></div>
+      <div class="hidden"><input type="text" id="pf-title" value="${esc(p.title||'')}"></div>
       <div><label class="f">Mobile</label><input type="tel" id="pf-mobile" value="${esc(p.mobile||'')}"></div>
       <div><label class="f">Office</label><input type="tel" id="pf-office" value="${esc(p.office||'630-475-8861')}"></div>
     </div>
