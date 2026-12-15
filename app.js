@@ -334,9 +334,9 @@ function renderLists(){
       <select id="ls-region" style="max-width:180px"><option value="">All lists</option>${regions.map(r=>`<option ${r===S.region?'selected':''}>${esc(r)}</option>`).join('')}</select>
       ${ro?'':`<button class="btn pri" id="ls-addco">+ Company</button>`}
       ${ro?'':`<button class="btn" id="ls-regions">Custom lists</button>`}
-      <button class="btn" id="ls-more">Import / Export</button>
+      <button class="btn" id="ls-more">Export</button>
     </div>
-    <div id="ls-list">${vis.length?vis.map(({c,ks})=>coHTML(c,ks,ro)).join(''):`<div class="card muted">No companies yet. Use + Company, or Import / Export to bring in your old list.</div>`}</div>`;
+    <div id="ls-list">${vis.length?vis.map(({c,ks})=>coHTML(c,ks,ro)).join(''):`<div class="card muted">No companies yet. Your HubSpot companies show up after the next sync, or use + Company.</div>`}</div>`;
   if(isAdmin()) fillViewSelect();
   $('ls-q').oninput=e=>{ S.q=e.target.value; const pos=e.target.selectionStart; renderLists(); $('ls-q').focus(); $('ls-q').setSelectionRange(pos,pos); };
   $('ls-region').onchange=e=>{ S.region=e.target.value; renderLists(); };
@@ -516,21 +516,14 @@ function exportCSV(){
 }
 function importExportModal(){
   const old=rowsFromOldBuilder(); const ro=readOnly();
-  openModal(`<h3>Import / Export</h3>
-    <p class="muted small">Same person twice (same email and same name) is merged. Different people on one email are kept as a shared inbox.</p>
-    ${ro?'':`${old.length?`<div class="card" style="margin:10px 0"><b>Your old list builder</b><div class="muted small">${old.length} contacts saved in this browser.</div><button class="btn pri sm" id="ie-old" style="margin-top:8px">Bring them in</button></div>`:''}
-    <div class="card" style="margin:10px 0"><b>CSV file</b><div class="muted small">Needs a Company column. Also reads First Name, Last Name, Email, Phone, Title, City, List (or Region), Tier, Status, Notes.</div>
-      <input type="file" id="ie-file" accept=".csv,text/csv" style="margin-top:8px"></div>`}
+  openModal(`<h3>Export</h3>
+    <p class="muted small">Contacts come in from HubSpot. To add someone, add them in HubSpot, or use + Contact in Lists.</p>
     <div class="card" style="margin:10px 0"><b>Export</b><div class="muted small">Download ${ro?'these':'your'} contacts as a CSV.</div><button class="btn sm" id="ie-exp" style="margin-top:8px">Download CSV</button></div>
     <p class="small" id="ie-msg"></p>
     <div class="row"><button class="btn" id="ie-x">Close</button></div>`);
   $('ie-x').onclick=closeModal; $('ie-exp').onclick=exportCSV;
-  const run=async rows=>{ $('ie-msg').textContent='Importing...';
-    try{ const r=await importRows(rows); $('ie-msg').textContent=`Added ${r.added}. Skipped ${r.skipped} already here or empty.${r.noCo?` ${r.noCo} had no company and were left out.`:''}`; renderLists(); }
-    catch(e){ $('ie-msg').textContent='Import stopped: '+e.message; } };
-  if(!ro && $('ie-old')) $('ie-old').onclick=()=>run(old);
-  if(!ro) $('ie-file').onchange=e=>{ const f=e.target.files[0]; if(!f) return; const fr=new FileReader(); fr.onload=()=>{ const rows=rowsFromCSV(fr.result); if(!rows.length){ $('ie-msg').textContent='No rows found in that file.'; return; } run(rows); }; fr.readAsText(f); };
 }
+
 
 /* ───────── COMPOSE ───────── */
 const MERGE=[['First','{{First}}'],['Last','{{Last}}'],['Company','{{Company}}']];
