@@ -1,6 +1,7 @@
 // hubspot: two jobs for the SBP Mail Toolkit.
 //  sync: called every hour by the database (and by "Sync now"). Pulls owners, companies and contacts from HubSpot.
-//  push: called by the toolkit when a rep edits a contact. Sends the changed details to HubSpot. Never sends blanks.
+//  push / push_company: called by the toolkit when a rep adds or edits a contact or company. Sends it to HubSpot.
+//  Never sends blanks and never deletes anything in HubSpot.
 // Needs the secret HUBSPOT_TOKEN (HubSpot service key). Turn OFF "Verify JWT" for this function.
 
 const BASE = Deno.env.get("SUPABASE_URL") || "https://nglfnbzfpvapoeuqayrz.supabase.co";
@@ -120,28 +121,77 @@ async function sync(secret: string) {
   return await rpc("hs_apply", { p_secret: secret, p: { owners, companies, contacts } });
 }
 
-/* ───────── push one contact edit ───────── */
-async function push(jwt: string, contactId: string) {
-  // read the contact as the rep, so a rep can only push their own contacts
-  const res = await fetch(`${BASE}/rest/v1/contacts?id=eq.${encodeURIComponent(contactId)}&select=*`, {
-    headers: { apikey: PUBLISHABLE, Authorization: `Bearer ${jwt}` },
+/* ───────── push rep changes to HubSpot (never blanks, never deletes) ───────── */
+async function asRep(jwt: string, path: string, init: RequestInit = {}) {
+  const res = await fetch(`${BASE}/rest/v1/${path}`, {
+    ...init,
+    headers: { apikey: PUBLISHABLE, Authorization: `Bearer ${jwt}`, "Content-Type": "application/json", Prefer: "return=representation", ...(init.headers || {}) },
   });
-  if (!res.ok) return reply(401, { error: "Log in first" });
-  const rows = await res.json();
-  const k = rows[0];
-  if (!k) return reply(404, { error: "Contact not found" });
-  if (!k.hubspot_id) return reply(200, { skipped: "Not in HubSpot yet" });
-  const props: Record<string, string> = {};
-  const put = (hsName: string, v: unknown) => { if (v !== null && v !== undefined && String(v).trim() !== "") props[hsName] = String(v).trim(); };
-  put("firstname", k.first_name); put("lastname", k.last_name); put("email", k.email);
-  put("phone", k.phone); put("jobtitle", k.title); put("city", k.city);
-  if (!Object.keys(props).length) return reply(200, { skipped: "Nothing to send" });
-  try {
-    await hs(`/crm/v3/objects/contacts/${encodeURIComponent(k.hubspot_id)}`, { method: "PATCH", body: JSON.stringify({ properties: props }) });
-  } catch (e) {
-    return reply(502, { error: (e as Error).message });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`Database said: ${text.slice(0, 200)}`);
+  return text ? JSON.parse(text) : null;
+}
+function props(pairs: [string, unknown][]) {
+  const out: Record<string, string> = {};
+  for (const [k, v] of pairs) if (v !== null && v !== undefined && String(v).trim() !== "") out[k] = String(v).trim();
+  return out;
+}
+async function repOwnerId(jwt: string): Promise<string | null> {
+  // the rep's HubSpot owner: their login email, or an Admin "HubSpot owners" row (like salessupport for Abhi)
+  const emails: string[] = (await asRep(jwt, "rpc/my_hubspot_owner_emails", { method: "POST", body: "{}" })) || [];
+  for (const e of emails) {
+    const r = await hs(`/crm/v3/owners?email=${encodeURIComponent(e)}&limit=1`);
+    if (r.results?.[0]?.id) return String(r.results[0].id);
   }
-  return reply(200, { pushed: Object.keys(props) });
+  return null;
+}
+function existingId(err: Error) { const m = /Existing ID:\s*(\d+)/i.exec(err.message); return m ? m[1] : null; }
+
+async function pushCompany(jwt: string, companyId: string) {
+  const rows = await asRep(jwt, `companies?id=eq.${encodeURIComponent(companyId)}&select=*`);
+  const c = rows?.[0];
+  if (!c) return reply(404, { error: "Company not found" });
+  const p = props([["name", c.name], ["domain", c.domain]]);
+  if (c.hubspot_id) {
+    await hs(`/crm/v3/objects/companies/${encodeURIComponent(c.hubspot_id)}`, { method: "PATCH", body: JSON.stringify({ properties: p }) });
+    return reply(200, { pushed: "updated" });
+  }
+  const owner = await repOwnerId(jwt);
+  if (!owner) return reply(400, { error: "Your login is not matched to a HubSpot owner. Ask GG to add you under Admin, HubSpot owners." });
+  const made = await hs(`/crm/v3/objects/companies`, { method: "POST", body: JSON.stringify({ properties: { ...p, hubspot_owner_id: owner } }) });
+  await asRep(jwt, `companies?id=eq.${encodeURIComponent(companyId)}`, { method: "PATCH", body: JSON.stringify({ hubspot_id: String(made.id), in_hubspot: true }) });
+  return reply(200, { pushed: "created", hubspot_id: String(made.id) });
+}
+
+async function pushContact(jwt: string, contactId: string) {
+  const rows = await asRep(jwt, `contacts?id=eq.${encodeURIComponent(contactId)}&select=*,companies(hubspot_id)`);
+  const k = rows?.[0];
+  if (!k) return reply(404, { error: "Contact not found" });
+  const p = props([["firstname", k.first_name], ["lastname", k.last_name], ["email", k.email], ["phone", k.phone], ["jobtitle", k.title], ["city", k.city]]);
+  if (k.hubspot_id) {
+    if (!Object.keys(p).length) return reply(200, { skipped: "Nothing to send" });
+    await hs(`/crm/v3/objects/contacts/${encodeURIComponent(k.hubspot_id)}`, { method: "PATCH", body: JSON.stringify({ properties: p }) });
+    return reply(200, { pushed: "updated" });
+  }
+  if (!k.email) return reply(200, { skipped: "HubSpot needs an email to add a contact" });
+  const owner = await repOwnerId(jwt);
+  let hsId: string | null = null, linked = false;
+  try {
+    const made = await hs(`/crm/v3/objects/contacts`, { method: "POST", body: JSON.stringify({ properties: { ...p, ...(owner ? { hubspot_owner_id: owner } : {}) } }) });
+    hsId = String(made.id);
+  } catch (e) {
+    hsId = existingId(e as Error);
+    if (!hsId) throw e;
+    // HubSpot already has this email. Shared inbox: HubSpot keeps one person per email, so don't overwrite or double-link.
+    const taken = await asRep(jwt, `contacts?hubspot_id=eq.${hsId}&select=id`);
+    if (taken?.length) return reply(200, { skipped: "Shared inbox. HubSpot keeps one person per email, so this name stays in the toolkit only." });
+    linked = true;
+  }
+  if (k.companies?.hubspot_id) {
+    await hs(`/crm/v4/objects/contacts/${hsId}/associations/default/companies/${k.companies.hubspot_id}`, { method: "PUT" });
+  }
+  await asRep(jwt, `contacts?id=eq.${encodeURIComponent(contactId)}`, { method: "PATCH", body: JSON.stringify({ hubspot_id: hsId, in_hubspot: true }) });
+  return reply(200, { pushed: linked ? "linked" : "created", hubspot_id: hsId });
 }
 
 Deno.serve(async (req) => {
@@ -150,10 +200,16 @@ Deno.serve(async (req) => {
   let body: any = {};
   try { body = await req.json(); } catch { /* empty body */ }
 
-  if (body.action === "push") {
+  if (body.action === "push" || body.action === "push_company") {
     const jwt = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
     if (!jwt || jwt === PUBLISHABLE) return reply(401, { error: "Log in first" });
-    return await push(jwt, String(body.contact_id || ""));
+    try {
+      return body.action === "push"
+        ? await pushContact(jwt, String(body.contact_id || ""))
+        : await pushCompany(jwt, String(body.company_id || ""));
+    } catch (e) {
+      return reply(502, { error: (e as Error).message });
+    }
   }
 
   if (body.action === "sync") {

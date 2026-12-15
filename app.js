@@ -32,6 +32,19 @@ function today(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMon
 /* ───────── data layer ───────── */
 const sb = (!DEMO && window.supabase) ? window.supabase.createClient(SB_URL, SB_KEY, {auth:{persistSession:true, detectSessionInUrl:true}}) : null;
 
+async function callHubspot(body){
+  const {data,error}=await sb.functions.invoke('hubspot',{body});
+  if(error){ let msg=error.message; try{ const j=await error.context.json(); msg=j.error||msg; }catch(e){} throw new Error(msg); }
+  return data;
+}
+function hubspotToast(r){ // plain words for what HubSpot did
+  if(!r) return 'Saved';
+  if(r.pushed==='created') return 'Saved here and added to HubSpot';
+  if(r.pushed==='linked') return 'Saved. HubSpot already had this email, so they are now linked';
+  if(r.pushed) return 'Saved here and in HubSpot';
+  if(r.skipped && r.skipped!=='demo') return 'Saved here. '+r.skipped;
+  return 'Saved';
+}
 async function waitLive(url, tries=40){ // GitHub Pages takes about a minute to publish a new file
   for(let i=0;i<tries;i++){
     const ok=await new Promise(r=>{ const im=new Image(); im.onload=()=>r(true); im.onerror=()=>r(false); im.src=url+'?t='+Date.now(); });
@@ -110,8 +123,8 @@ const live = {
   async lastSyncs(n){ const {data,error}=await sb.from('sync_runs').select('*').order('ran_at',{ascending:false}).limit(n||1); if(error) return []; return data; },
   async anySyncOk(){ const {data}=await sb.from('sync_runs').select('id').eq('ok',true).limit(1); return !!(data&&data.length); },
   async requestSync(){ const {error}=await sb.rpc('request_sync'); if(error) throw error; },
-  async pushContact(id){ const {data,error}=await sb.functions.invoke('hubspot',{body:{action:'push',contact_id:id}});
-    if(error){ let msg=error.message; try{ const j=await error.context.json(); msg=j.error||msg; }catch(e){} throw new Error(msg); } return data; },
+  async pushContact(id){ return await callHubspot({action:'push',contact_id:id}); },
+  async pushCompany(id){ return await callHubspot({action:'push_company',company_id:id}); },
   async unassigned(){ const {data,error}=await sb.from('companies').select('id,name,hubspot_owner_email').is('owner_id',null).not('hubspot_id','is',null).limit(2000); if(error) return []; return data; },
   async allProfiles(){ const {data,error}=await sb.from('profiles').select('*').order('full_name'); if(error) throw error; return data; },
   async allCompanyCounts(){
@@ -166,7 +179,7 @@ const demo = (()=>{
     async uploadFile(rep,file){ return 'demo/'+file.name; },
     async signedUrl(path){ return 'https://example.com/'+encodeURIComponent(path); },
     async lastSyncs(){ return []; }, async anySyncOk(){ return false; }, async requestSync(){ throw new Error('Not in demo'); },
-    async pushContact(){ return {skipped:'demo'}; }, async unassigned(){ return []; },
+    async pushContact(){ return {skipped:'demo'}; }, async pushCompany(){ return {skipped:'demo'}; }, async unassigned(){ return []; },
     async allProfiles(){ return load().profiles; },
     async allCompanyCounts(){ const d=load(); return {cos:d.companies, ks:d.contacts}; },
     async campaigns(){ return load().campaigns; },
@@ -415,8 +428,12 @@ function editCompany(c){
     const name=$('co-name').value.trim(); if(!name){ toast('Enter a name'); return; }
     const dupe=S.cos.find(x=>x.norm_name===normName(name) && x.id!==c?.id);
     if(dupe){ toast(`"${dupe.name}" already exists`); return; }
-    try{ const id=await db.saveCompany({id:c?.id,name,domain:$('co-dom').value.trim().replace(/^https?:\/\/(www\.)?/,'').replace(/\/.*$/,''),owner_id:S.me.id});
-      closeModal(); await loadCompanies(); S.open[id]=true; renderLists(); toast('Saved'); }catch(e){ toast('Could not save: '+e.message); }
+    let id;
+    try{ id=await db.saveCompany({id:c?.id,name,domain:$('co-dom').value.trim().replace(/^https?:\/\/(www\.)?/,'').replace(/\/.*$/,''),owner_id:S.me.id});
+      closeModal(); await loadCompanies(); S.open[id]=true; renderLists(); }catch(e){ toast('Could not save: '+e.message); return; }
+    toast('Saved. Updating HubSpot...');
+    try{ const r=await db.pushCompany(id); toast(hubspotToast(r),4000); await loadCompanies(); renderLists(); }
+    catch(e){ toast('Saved here, but HubSpot did not take it: '+e.message, 6000); }
   };
   if(c && $('co-del')) $('co-del').onclick=async()=>{
     if(!confirm(`Delete ${c.name} and its ${c.contacts.length} contacts? This can't be undone.`)) return;
@@ -450,11 +467,9 @@ function editContact(c,k){
     if(same){ toast(`${fullName(same)||same.email} is already in ${same._co.name}`); return; }
     let id;
     try{ id=await db.saveContact(row); closeModal(); await loadCompanies(); S.open[c.id]=true; renderLists(); }catch(e){ toast('Could not save: '+e.message); return; }
-    if(k && k.hubspot_id){ // details go to HubSpot too; blanks never do
-      toast('Saved. Updating HubSpot...');
-      try{ const r=await db.pushContact(id); toast(r&&r.pushed?'Saved here and in HubSpot':'Saved'); }
-      catch(e){ toast('Saved here, but HubSpot did not take it: '+e.message, 6000); }
-    } else toast(HUBSPOT_SYNC_LIVE?'Saved. Add this contact in HubSpot too.':'Saved', HUBSPOT_SYNC_LIVE?4000:2600);
+    toast('Saved. Updating HubSpot...');  // new contacts are added to HubSpot, edits update it; blanks and deletes never go
+    try{ const r=await db.pushContact(id); toast(hubspotToast(r),4000); await loadCompanies(); renderLists(); }
+    catch(e){ toast('Saved here, but HubSpot did not take it: '+e.message, 6000); }
   };
   if(k) $('k-del').onclick=async()=>{ if(!confirm('Delete this contact?')) return;
     try{ await db.deleteContact(k.id); closeModal(); await loadCompanies(); renderLists(); }catch(e){ toast('Could not delete: '+e.message); } };
@@ -517,7 +532,7 @@ function exportCSV(){
 function importExportModal(){
   const old=rowsFromOldBuilder(); const ro=readOnly();
   openModal(`<h3>Export</h3>
-    <p class="muted small">Contacts come in from HubSpot. To add someone, add them in HubSpot, or use + Contact in Lists.</p>
+    <p class="muted small">Contacts come in from HubSpot. Anyone you add with + Contact in Lists goes into HubSpot too.</p>
     <div class="card" style="margin:10px 0"><b>Export</b><div class="muted small">Download ${ro?'these':'your'} contacts as a CSV.</div><button class="btn sm" id="ie-exp" style="margin-top:8px">Download CSV</button></div>
     <p class="small" id="ie-msg"></p>
     <div class="row"><button class="btn" id="ie-x">Close</button></div>`);
