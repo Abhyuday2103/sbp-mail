@@ -7,7 +7,7 @@ const SB_URL = 'https://nglfnbzfpvapoeuqayrz.supabase.co';
 const SB_KEY = 'sb_publishable_FD8MNOxsYDUhZKLXzE182A_GIJ0b_3x';
 const SITE = 'https://abhyuday2103.github.io/sbp-mail/';
 const LOGO_URL = SITE + 'img/sbp-logo-color.png';
-const LOGO_W = 240;                  // logo width in the signature
+const LOGO_W = 185;                  // logo width in the signature
 let HUBSPOT_SYNC_LIVE = false;     // turns on once a HubSpot sync has worked at least once
 const SEND_GAP_SECONDS = 3;
 const FILE_DAYS = 3;               // attachments and their download links last this many days        // pause between sends, about 20 emails a minute
@@ -240,17 +240,18 @@ function renderLogin(){
 }
 
 /* ───────── profile + signature ───────── */
-function sigHTML(p){ // one fixed look for every rep, matching GG's signature; only name and numbers change
-  const row=(lab,val)=> val?`<div style="font-size:16px;line-height:28px;color:#8a8a8a">${lab}: <span style="color:#222222">${val}</span></div>`:'';
-  return `<table cellpadding="0" cellspacing="0" border="0" style="font-family:Calibri,Arial,Helvetica,sans-serif;border-collapse:collapse;margin-top:16px"><tr>`+
-  `<td style="padding:0 28px 0 0;vertical-align:middle;border-right:1px solid #c8c8c8"><img src="${LOGO_URL}" width="${LOGO_W}" alt="Surfaces by Pacific" style="display:block;border:0;width:${LOGO_W}px;height:auto"></td>`+
-  `<td style="padding:0 0 0 28px;vertical-align:top;font-family:Calibri,Arial,Helvetica,sans-serif">`+
-  `<div style="font-size:19px;font-weight:bold;color:#3f5f8a;line-height:26px">${esc(p.full_name)}</div>`+
-  `<div style="font-size:17px;color:#8a8a8a;line-height:26px;margin-top:4px">Surfaces by Pacific &ndash; Chicago IL</div>`+
-  `<div style="font-size:12px;font-style:italic;color:#9a9a9a;line-height:18px;margin-bottom:12px">Elevating Spaces. Enriching Lives.</div>`+
+function sigHTML(p){ // one fixed look for every rep, matched to GG's signature (colors sampled from it); only name and numbers change
+  const F='font-family:Calibri,Carlito,Arial,Helvetica,sans-serif;';
+  const row=(lab,val)=> val?`<div style="${F}font-size:19px;line-height:33px;color:#8b8f98">${lab}: <span style="color:#2c2f32">${val}</span></div>`:'';
+  return `<table cellpadding="0" cellspacing="0" border="0" style="${F}border-collapse:collapse;margin-top:16px"><tr>`+
+  `<td style="padding:0 44px 0 8px;vertical-align:middle;border-right:1px solid #e4e5e7"><img src="${LOGO_URL}" width="${LOGO_W}" alt="Surfaces by Pacific" style="display:block;border:0;width:${LOGO_W}px;height:auto"></td>`+
+  `<td style="padding:4px 0 4px 46px;vertical-align:top;${F}">`+
+  `<div style="${F}font-size:23px;font-weight:bold;color:#293e64;line-height:28px">${esc(p.full_name)}</div>`+
+  `<div style="${F}font-size:19px;color:#5b616b;line-height:26px;margin-top:2px">Surfaces by Pacific &ndash; Chicago IL</div>`+
+  `<div style="${F}font-size:14px;font-style:italic;color:#9ba0a7;line-height:20px;margin-bottom:10px">Elevating Spaces. Enriching Lives.</div>`+
   row('Mobile',esc(p.mobile))+row('Office',esc(p.office))+
-  row('Email',`<a href="mailto:${esc(p.email)}" style="color:#222222;text-decoration:none">${esc(p.email)}</a>`)+
-  `<div style="font-size:14px;font-weight:bold;letter-spacing:.5px;margin-top:10px"><a href="https://surfacesbypacific.stoneprofitsweb.com" style="color:#d4691f;text-decoration:none">LIVE INVENTORY</a> <span style="color:#d4691f">&nbsp;|&nbsp;</span> <a href="https://visualizer.surfacesbypacific.com" style="color:#d4691f;text-decoration:none">VISUALIZER</a></div>`+
+  row('Email',`<a href="mailto:${esc(p.email)}" style="color:#2c2f32;text-decoration:none">${esc(p.email)}</a>`)+
+  `<div style="${F}font-size:16px;font-weight:bold;letter-spacing:1px;margin-top:12px"><a href="https://surfacesbypacific.stoneprofitsweb.com" style="color:#b14334;text-decoration:none">LIVE INVENTORY</a><span style="color:#d5d7da;font-weight:normal">&nbsp;&nbsp;|&nbsp;&nbsp;</span><a href="https://visualizer.surfacesbypacific.com" style="color:#b14334;text-decoration:none">VISUALIZER</a></div>`+
   `</td></tr></table>`;
 }
 
