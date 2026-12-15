@@ -557,7 +557,8 @@ async function renderCompose(){
       <div class="row" id="cp-regions">${chip('__all','All my contacts')}${regions.map(r=>chip(r,r)).join('')}${hasNoRegion?chip('__none','Not in a list'):''}</div>
       <div class="banner info" style="margin:12px 0 0"><b id="cp-count">${chosen.length}</b> email address${chosen.length===1?'':'es'} selected${nShared?`, including ${nShared} shared inbox${nShared>1?'es':''}. You'll pick names for those in step 3`:''}.
         <a href="#" id="cp-toggle" style="margin-left:6px">${C.showList?'Hide list':'Review list or remove someone'}</a></div>
-      ${C.showList?`<div class="row" style="margin:10px 0 8px"><input type="text" id="cp-q" class="grow" placeholder="Search to find or add anyone, even outside these lists" value="${esc(C.q)}"></div>
+      ${C.showList?`<div class="row" style="margin:10px 0 8px"><input type="text" id="cp-q" class="grow" placeholder="Search to find or add anyone, even outside these lists" value="${esc(C.q)}">
+        <button class="btn sm" id="cp-selall">Select all</button><button class="btn sm" id="cp-deselall">Deselect all</button></div>
       <div class="pick" id="cp-pick">${listed.map(b=>`<label class="pr"><input type="checkbox" data-email="${esc(b.email)}" ${inboxOn(b)?'checked':''}>
         <span><b>${esc(b.co)}</b> · ${b.people.length>1?`<span class="pill">Shared · ${b.people.length}</span> ${esc(b.people.map(k=>fullName(k)||'(no name)').join(', '))}`:esc(fullName(b.people[0])||'(no name)')}</span>
         <span class="e">${esc(b.email)}${b.regions.length?` · ${esc(b.regions.join(', '))}`:''}</span></label>`).join('')||'<div class="pr muted">Nobody here yet. Pick a list above, or search.</div>'}</div>`:''}
@@ -608,6 +609,9 @@ async function renderCompose(){
     C.off.clear(); storeDraft(); renderCompose(); };
   $('cp-toggle').onclick=e=>{ e.preventDefault(); saveDraft(); C.showList=!C.showList; renderCompose(); };
   if($('cp-q')) $('cp-q').oninput=e=>{ C.q=e.target.value; saveDraft(); const p=e.target.selectionStart; renderCompose().then(()=>{ $('cp-q').focus(); $('cp-q').setSelectionRange(p,p); }); };
+  const setShown=on=>{ saveDraft(); listed.forEach(b=>{ if(on){ C.off.delete(b.email); if(!inRegion(b)) C.extra.add(b.email); } else { C.off.add(b.email); C.extra.delete(b.email); } }); storeDraft(); renderCompose(); };
+  if($('cp-selall')) $('cp-selall').onclick=()=>setShown(true);
+  if($('cp-deselall')) $('cp-deselall').onclick=()=>setShown(false);
   if($('cp-pick')) $('cp-pick').onchange=e=>{ const em=e.target.dataset.email; if(!em) return; const b=inboxes.find(x=>x.email===em);
     if(e.target.checked){ C.off.delete(em); if(!inRegion(b)) C.extra.add(em); } else { C.off.add(em); C.extra.delete(em); }
     const n=inboxes.filter(inboxOn).length; $('cp-count').textContent=n; drawChecks(); storeDraft(); };
