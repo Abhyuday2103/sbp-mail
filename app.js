@@ -331,9 +331,9 @@ function renderLists(){
     <div class="row" style="margin-bottom:10px">
       ${viewSel}
       <input type="text" id="ls-q" class="grow" placeholder="Search company, name or email" value="${esc(S.q)}">
-      <select id="ls-region" style="max-width:180px"><option value="">All regions</option>${regions.map(r=>`<option ${r===S.region?'selected':''}>${esc(r)}</option>`).join('')}</select>
+      <select id="ls-region" style="max-width:180px"><option value="">All lists</option>${regions.map(r=>`<option ${r===S.region?'selected':''}>${esc(r)}</option>`).join('')}</select>
       ${ro?'':`<button class="btn pri" id="ls-addco">+ Company</button>`}
-      ${ro?'':`<button class="btn" id="ls-regions">Regions</button>`}
+      ${ro?'':`<button class="btn" id="ls-regions">Custom lists</button>`}
       <button class="btn" id="ls-more">Import / Export</button>
     </div>
     <div id="ls-list">${vis.length?vis.map(({c,ks})=>coHTML(c,ks,ro)).join(''):`<div class="card muted">No companies yet. Use + Company, or Import / Export to bring in your old list.</div>`}</div>`;
@@ -377,31 +377,31 @@ function onListClick(e){
 function regionsModal(){
   const ks=allContacts(); const counts={}; ks.forEach(k=>{ const r=k.region||''; counts[r]=(counts[r]||0)+1; });
   const names=Object.keys(counts).filter(Boolean).sort();
-  openModal(`<h3>Your regions</h3>
-    <p class="muted small">Regions are yours. They only live in the toolkit and never change HubSpot.</p>
+  openModal(`<h3>Your custom lists</h3>
+    <p class="muted small">Sort your contacts any way you like: by region, by account type, by show, anything. Lists are yours, only live in the toolkit and never change HubSpot.</p>
     <table class="t">${names.map(r=>`<tr><td><b>${esc(r)}</b> <span class="muted small">${counts[r]} contacts</span></td>
       <td style="text-align:right;white-space:nowrap"><button class="btn sm" data-ren="${esc(r)}">Rename</button> <button class="btn sm red" data-del="${esc(r)}">Delete</button></td></tr>`).join('')}
-      ${counts['']?`<tr><td class="muted">No region <span class="small">${counts['']} contacts</span></td><td></td></tr>`:''}</table>
-    <h3 style="margin-top:16px;font-size:14px">Add companies to a region</h3>
-    <div class="row"><input type="text" id="rg-name" list="rg-list" placeholder="Region name, new or existing" class="grow"><datalist id="rg-list">${names.map(r=>`<option value="${esc(r)}">`).join('')}</datalist></div>
+      ${counts['']?`<tr><td class="muted">Not in a list <span class="small">${counts['']} contacts</span></td><td></td></tr>`:''}</table>
+    <h3 style="margin-top:16px;font-size:14px">Add companies to a list</h3>
+    <div class="row"><input type="text" id="rg-name" list="rg-list" placeholder="List name, new or existing" class="grow"><datalist id="rg-list">${names.map(r=>`<option value="${esc(r)}">`).join('')}</datalist></div>
     <input type="text" id="rg-q" placeholder="Search companies" style="margin-top:8px">
     <div class="pick" id="rg-pick" style="margin-top:8px;max-height:240px"></div>
-    <div class="row" style="margin-top:12px"><button class="btn pri" id="rg-save">Set region</button><button class="btn" id="rg-x">Close</button><span class="small muted" id="rg-n"></span></div>`);
+    <div class="row" style="margin-top:12px"><button class="btn pri" id="rg-save">Add to list</button><button class="btn" id="rg-x">Close</button><span class="small muted" id="rg-n"></span></div>`);
   const picked=new Set();
   const draw=()=>{ const q=lc($('rg-q').value);
     $('rg-pick').innerHTML=S.cos.filter(c=>!q||lc(c.name).includes(q)).map(c=>{ const rs=[...new Set(c.contacts.map(k=>k.region).filter(Boolean))];
-      return `<label class="pr"><input type="checkbox" data-co="${c.id}" ${picked.has(c.id)?'checked':''}><span><b>${esc(c.name)}</b></span><span class="e">${rs.length?esc(rs.join(', ')):'No region'}</span></label>`; }).join('');
+      return `<label class="pr"><input type="checkbox" data-co="${c.id}" ${picked.has(c.id)?'checked':''}><span><b>${esc(c.name)}</b></span><span class="e">${rs.length?esc(rs.join(', ')):'Not in a list'}</span></label>`; }).join('');
     $('rg-n').textContent=picked.size?`${picked.size} compan${picked.size>1?'ies':'y'} picked`:''; };
   draw(); $('rg-q').oninput=draw;
   $('rg-pick').onchange=e=>{ const id=e.target.dataset.co; if(!id) return; e.target.checked?picked.add(id):picked.delete(id); draw(); };
   $('rg-x').onclick=closeModal;
   const apply=async(ids,region,msg)=>{ try{ await db.setRegion(ids,region); await loadCompanies(); closeModal(); renderLists(); toast(msg); }catch(e){ toast('Could not save: '+e.message); } };
-  $('rg-save').onclick=()=>{ const r=$('rg-name').value.trim(); if(!r){ toast('Type a region name'); return; } if(!picked.size){ toast('Pick at least one company'); return; }
-    const ids=S.cos.filter(c=>picked.has(c.id)).flatMap(c=>c.contacts.map(k=>k.id)); apply(ids,r,`${picked.size} compan${picked.size>1?'ies':'y'} set to ${r}`); };
+  $('rg-save').onclick=()=>{ const r=$('rg-name').value.trim(); if(!r){ toast('Type a list name'); return; } if(!picked.size){ toast('Pick at least one company'); return; }
+    const ids=S.cos.filter(c=>picked.has(c.id)).flatMap(c=>c.contacts.map(k=>k.id)); apply(ids,r,`${picked.size} compan${picked.size>1?'ies':'y'} added to ${r}`); };
   document.querySelector('.modal').addEventListener('click',e=>{
     const ren=e.target.dataset.ren, del=e.target.dataset.del;
-    if(ren){ const n=prompt(`Rename "${ren}" to:`,ren); if(!n||!n.trim()||n.trim()===ren) return; apply(ks.filter(k=>k.region===ren).map(k=>k.id),n.trim(),'Region renamed'); }
-    if(del){ if(!confirm(`Delete region "${del}"? Its ${counts[del]} contacts stay, with no region.`)) return; apply(ks.filter(k=>k.region===del).map(k=>k.id),null,'Region deleted'); }
+    if(ren){ const n=prompt(`Rename "${ren}" to:`,ren); if(!n||!n.trim()||n.trim()===ren) return; apply(ks.filter(k=>k.region===ren).map(k=>k.id),n.trim(),'List renamed'); }
+    if(del){ if(!confirm(`Delete the list "${del}"? Its ${counts[del]} contacts stay, just not in a list.`)) return; apply(ks.filter(k=>k.region===del).map(k=>k.id),null,'List deleted'); }
   });
 }
 function editCompany(c){
@@ -433,7 +433,7 @@ function editContact(c,k){
       <div><label class="f">Phone</label><input type="tel" id="k-phone" value="${esc(k?.phone||'')}"></div>
       <div><label class="f">Title</label><input type="text" id="k-title" value="${esc(k?.title||'')}"></div>
       <div><label class="f">City</label><input type="text" id="k-city" value="${esc(k?.city||'')}"></div>
-      <div><label class="f">Region</label><input type="text" id="k-region" list="k-regions" value="${esc(k?.region||'')}"><datalist id="k-regions">${regions.map(r=>`<option value="${esc(r)}">`).join('')}</datalist></div>
+      <div><label class="f">Custom list</label><input type="text" id="k-region" list="k-regions" value="${esc(k?.region||'')}"><datalist id="k-regions">${regions.map(r=>`<option value="${esc(r)}">`).join('')}</datalist></div>
       <div><label class="f">Status</label><select id="k-status">${['Active','Left company','Bounced','Do not email',...(k?.status==='Removed in HubSpot'?['Removed in HubSpot']:[])].map(s=>`<option ${s===(k?.status||'Active')?'selected':''}>${s}</option>`).join('')}</select></div>
     </div>
     <label class="f">Notes</label><textarea id="k-notes" rows="2">${esc(k?.notes||'')}</textarea>
@@ -473,7 +473,7 @@ function parseCSV(text){
 }
 const HEADERS={first_name:['first name','firstname','first'],last_name:['last name','lastname','last'],email:['email','email address','e-mail'],
   company:['company','company name','account','account name'],phone:['phone','phone number','mobile'],title:['title','job title'],
-  city:['city'],region:['region','territory','area'],tier:['tier'],status:['status'],notes:['notes','note']};
+  city:['city'],region:['list','custom list','region','territory','area'],tier:['tier'],status:['status'],notes:['notes','note']};
 function rowsFromCSV(text){
   const r=parseCSV(text); if(r.length<2) return [];
   const h=r[0].map(x=>lc(x)); const idx={};
@@ -508,7 +508,7 @@ async function importRows(rows){
   return {added,skipped,noCo};
 }
 function exportCSV(){
-  const cols=['First Name','Last Name','Email','Company','Phone','Title','City','Region','Tier','Status','Notes'];
+  const cols=['First Name','Last Name','Email','Company','Phone','Title','City','List','Tier','Status','Notes'];
   const q=v=>{ v=String(v??''); return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v; };
   const lines=[cols.join(',')].concat(allContacts().map(k=>[k.first_name,k.last_name,k.email,k._co.name,k.phone,k.title,k.city,k.region,k.tier,k.status,k.notes].map(q).join(',')));
   const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/csv'}));
@@ -519,7 +519,7 @@ function importExportModal(){
   openModal(`<h3>Import / Export</h3>
     <p class="muted small">Same person twice (same email and same name) is merged. Different people on one email are kept as a shared inbox.</p>
     ${ro?'':`${old.length?`<div class="card" style="margin:10px 0"><b>Your old list builder</b><div class="muted small">${old.length} contacts saved in this browser.</div><button class="btn pri sm" id="ie-old" style="margin-top:8px">Bring them in</button></div>`:''}
-    <div class="card" style="margin:10px 0"><b>CSV file</b><div class="muted small">Needs a Company column. Also reads First Name, Last Name, Email, Phone, Title, City, Region, Tier, Status, Notes.</div>
+    <div class="card" style="margin:10px 0"><b>CSV file</b><div class="muted small">Needs a Company column. Also reads First Name, Last Name, Email, Phone, Title, City, List (or Region), Tier, Status, Notes.</div>
       <input type="file" id="ie-file" accept=".csv,text/csv" style="margin-top:8px"></div>`}
     <div class="card" style="margin:10px 0"><b>Export</b><div class="muted small">Download ${ro?'these':'your'} contacts as a CSV.</div><button class="btn sm" id="ie-exp" style="margin-top:8px">Download CSV</button></div>
     <p class="small" id="ie-msg"></p>
@@ -545,14 +545,14 @@ async function renderCompose(){
   const chip=(key,label)=>`<button class="btn sm ${C.regions.has(key)?'pri':''}" data-region="${esc(key)}">${esc(label)}</button>`;
   $('panel').innerHTML=`
     <div class="card"><h3>1. Who gets it</h3>
-      <div class="small muted" style="margin-bottom:6px">Pick one or more regions. Everyone in them is included.</div>
-      <div class="row" id="cp-regions">${chip('__all','All my contacts')}${regions.map(r=>chip(r,r)).join('')}${hasNoRegion?chip('__none','No region'):''}</div>
+      <div class="small muted" style="margin-bottom:6px">Pick one or more custom lists. Everyone in them is included.</div>
+      <div class="row" id="cp-regions">${chip('__all','All my contacts')}${regions.map(r=>chip(r,r)).join('')}${hasNoRegion?chip('__none','Not in a list'):''}</div>
       <div class="banner info" style="margin:12px 0 0"><b id="cp-count">${chosen.length}</b> email address${chosen.length===1?'':'es'} selected${nShared?`, including ${nShared} shared inbox${nShared>1?'es':''}. You'll pick names for those in step 3`:''}.
         <a href="#" id="cp-toggle" style="margin-left:6px">${C.showList?'Hide list':'Review list or remove someone'}</a></div>
-      ${C.showList?`<div class="row" style="margin:10px 0 8px"><input type="text" id="cp-q" class="grow" placeholder="Search to find or add anyone, even outside these regions" value="${esc(C.q)}"></div>
+      ${C.showList?`<div class="row" style="margin:10px 0 8px"><input type="text" id="cp-q" class="grow" placeholder="Search to find or add anyone, even outside these lists" value="${esc(C.q)}"></div>
       <div class="pick" id="cp-pick">${listed.map(b=>`<label class="pr"><input type="checkbox" data-email="${esc(b.email)}" ${inboxOn(b)?'checked':''}>
         <span><b>${esc(b.co)}</b> · ${b.people.length>1?`<span class="pill">Shared · ${b.people.length}</span> ${esc(b.people.map(k=>fullName(k)||'(no name)').join(', '))}`:esc(fullName(b.people[0])||'(no name)')}</span>
-        <span class="e">${esc(b.email)}${b.regions.length?` · ${esc(b.regions.join(', '))}`:''}</span></label>`).join('')||'<div class="pr muted">Nobody here yet. Pick a region above, or search.</div>'}</div>`:''}
+        <span class="e">${esc(b.email)}${b.regions.length?` · ${esc(b.regions.join(', '))}`:''}</span></label>`).join('')||'<div class="pr muted">Nobody here yet. Pick a list above, or search.</div>'}</div>`:''}
       <div class="small muted" style="margin-top:6px">Contacts with no email or not Active are left out.</div>
     </div>
     <div class="card"><h3 class="row">2. Write the email <span class="small muted" style="font-weight:400">Saved on this device as you type</span><button class="btn sm" id="cp-new" style="margin-left:auto">New email</button></h3>
