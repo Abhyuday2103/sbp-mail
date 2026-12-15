@@ -60,7 +60,7 @@ async function sync(secret: string) {
   const mapped: string[] = await rpc("hs_mapped", { p_secret: secret, p_owners: owners });
   if (!mapped.length) throw new Error("No HubSpot owner matches a toolkit login yet.");
 
-  // 2. companies owned by toolkit reps
+  // 2. Fabricator companies owned by toolkit reps (HubSpot type PARTNER = "Fabricator"). Other types never come in.
   const companies: any[] = [];
   for (let i = 0; i < mapped.length; i += 100) {
     let next = "";
@@ -68,7 +68,10 @@ async function sync(secret: string) {
       const r = await hs(`/crm/v3/objects/companies/search`, {
         method: "POST",
         body: JSON.stringify({
-          filterGroups: [{ filters: [{ propertyName: "hubspot_owner_id", operator: "IN", values: mapped.slice(i, i + 100) }] }],
+          filterGroups: [{ filters: [
+            { propertyName: "hubspot_owner_id", operator: "IN", values: mapped.slice(i, i + 100) },
+            { propertyName: "type", operator: "EQ", value: "PARTNER" },
+          ] }],
           properties: ["name", "domain", "hubspot_owner_id", "address", "city", "state", "zip", "type", "num_associated_deals"],
           limit: 100, ...(next ? { after: next } : {}),
         }),
@@ -184,7 +187,7 @@ async function pushCompany(jwt: string, companyId: string) {
   }
   const owner = await repOwnerId(jwt);
   if (!owner) return reply(400, { error: "Your login is not matched to a HubSpot owner. Ask GG to add you under Admin, HubSpot owners." });
-  const made = await hs(`/crm/v3/objects/companies`, { method: "POST", body: JSON.stringify({ properties: { ...p, hubspot_owner_id: owner } }) });
+  const made = await hs(`/crm/v3/objects/companies`, { method: "POST", body: JSON.stringify({ properties: { ...p, hubspot_owner_id: owner, type: "PARTNER" } }) });
   await asRep(jwt, `companies?id=eq.${encodeURIComponent(companyId)}`, { method: "PATCH", body: JSON.stringify({ hubspot_id: String(made.id), in_hubspot: true }) });
   return reply(200, { pushed: "created", hubspot_id: String(made.id) });
 }
