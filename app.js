@@ -132,7 +132,9 @@ const live = {
   async saveList(name,rules){ const {data,error}=await sb.from('saved_lists').insert({name,rules}).select('*').single(); if(error) throw error; return data; },
   async deleteList(id){ const {error}=await sb.from('saved_lists').delete().eq('id',id); if(error) throw error; },
   async renameList(id,name){ const {error}=await sb.from('saved_lists').update({name}).eq('id',id); if(error) throw error; },
-  async stampSent(ids){ const at=new Date().toISOString(); for(let i=0;i<ids.length;i+=200){ await sb.from('contacts').update({last_emailed_at:at}).in('id',ids.slice(i,i+200)); } },
+  async stampSent(ids,at){ for(let i=0;i<ids.length;i+=200){ await sb.from('contacts').update({last_emailed_at:at}).in('id',ids.slice(i,i+200)); } },
+  async looseContacts(repId){ const {data,error}=await sb.from('hs_loose').select('*').eq('rep_id',repId).order('name'); if(error) return []; return data; },
+  async unmarkCampaign(id){ const {data,error}=await sb.rpc('unmark_campaign',{p_id:id}); if(error) throw error; return data; },
   async allProfiles(){ const {data,error}=await sb.from('profiles').select('*').order('full_name'); if(error) throw error; return data; },
   async allCompanyCounts(){
     const cos=await fetchAll(()=>sb.from('companies').select('id,owner_id'));
@@ -163,6 +165,8 @@ const demo = (()=>{
     add('Lakeview Stone Works',[['Maria','Lopez','maria@lakeviewstone.example','Milwaukee',ago(12)],['Tom','Reed','tom@lakeviewstone.example','Milwaukee',ago(200)]],{state:'WI',city:'Milwaukee',company_type:'PARTNER',num_deals:22});
     add('Prairie Counters, LLC',[['Deb','','office@prairiecounters.example','Madison'],['DJ','','office@prairiecounters.example','Madison'],['Rita','Kane','office@prairiecounters.example','Madison']],{state:'WI',city:'Madison',company_type:'PARTNER',num_deals:3});
     add('North Shore Granite',[['','','info@northshoregranite.example','Illinois',ago(40)],['Sam','Patel','sam@northshoregranite.example','Illinois',ago(95)]],{state:'IL',city:'Rockford',company_type:'Kitchen & Bath',num_deals:0});
+    d.loose=[{hubspot_id:'L1',rep_id:me,name:'Jimmy',email:'jimmy@prairiepride.example'},{hubspot_id:'L2',rep_id:me,name:null,email:'morrisgranite@example.net'}];
+    d.contacts.find(k=>k.first_name==='Tom').status='Bounced in HubSpot'; d.contacts.find(k=>k.first_name==='Tom').hs_dne='Bounced in HubSpot';
     if(new URLSearchParams(location.search).get('demo')==='big'){ // a fuller book for testing like a real rep
       const towns=[['WI','Milwaukee'],['WI','Madison'],['WI','Appleton'],['WI','Green Bay'],['WI','Kenosha'],['Wisconsin','Oak Creek'],['IL','Rockford'],['IL','Elk Grove Village'],['IL','Springfield'],['Illinois','Schiller Park'],['MN','Minnetonka'],['MN','Saint Cloud'],['IN','Fort Wayne']];
       const types=['PARTNER','PARTNER','PARTNER','PARTNER','Kitchen & Bath','Home Improvement Store','Builder','Designer'];
@@ -200,7 +204,10 @@ const demo = (()=>{
     async saveList(name,rules){ const d=load(); const l={id:uid(),rep_id:d.me,name,rules}; d.lists=(d.lists||[]).concat(l); save(d); return l; },
     async deleteList(id){ const d=load(); d.lists=(d.lists||[]).filter(l=>l.id!==id); save(d); },
     async renameList(id,name){ const d=load(); (d.lists||[]).forEach(l=>{ if(l.id===id) l.name=name; }); save(d); },
-    async stampSent(ids){ const d=load(); const at=new Date().toISOString(); d.contacts.forEach(k=>{ if(ids.includes(k.id)) k.last_emailed_at=at; }); save(d); },
+    async stampSent(ids,at){ const d=load(); d.contacts.forEach(k=>{ if(ids.includes(k.id)) k.last_emailed_at=at; }); save(d); },
+    async looseContacts(rep){ return (load().loose||[]).filter(l=>l.rep_id===rep); },
+    async unmarkCampaign(id){ const d=load(); const c=d.campaigns.find(x=>x.id===id); if(!c||c.unmarked_at) return 0; let n=0;
+      d.contacts.forEach(k=>{ if((c.recipient_ids||[]).includes(k.id) && k.last_emailed_at===c.stamped_at){ k.last_emailed_at=null; n++; } }); c.unmarked_at=new Date().toISOString(); save(d); return n; },
     async allProfiles(){ return load().profiles; },
     async allCompanyCounts(){ const d=load(); return {cos:d.companies, ks:d.contacts}; },
     async campaigns(){ return load().campaigns; },
@@ -212,7 +219,7 @@ const demo = (()=>{
 const db = DEMO ? demo : live;
 
 /* ───────── state ───────── */
-const S = { user:null, me:null, tab:'lists', viewOwner:null, cos:[], open:{}, q:'', region:'', profiles:[], lists:[], f:{}, sort:'name',
+const S = { user:null, me:null, tab:'lists', viewOwner:null, cos:[], open:{}, q:'', region:'', profiles:[], lists:[], loose:[], f:{}, sort:'name',
   compose:{ regions:new Set(), off:new Set(), extra:new Set(), showList:false, q:'', subject:'', html:'', files:[], fallback:'', inboxPick:{}, lastPicks:{} } };
 
 /* ───────── boot ───────── */
@@ -311,7 +318,8 @@ function openModal(html){ $('modal-root').innerHTML=`<div class="modal-bg" id="m
 function closeModal(){ $('modal-root').innerHTML=''; }
 
 /* ───────── main render ───────── */
-async function loadCompanies(){ S.cos=await db.companies(S.viewOwner); try{ S.lists=await db.savedLists(S.viewOwner); }catch(e){ S.lists=[]; } }
+async function loadCompanies(){ S.cos=await db.companies(S.viewOwner); try{ S.lists=await db.savedLists(S.viewOwner); }catch(e){ S.lists=[]; }
+  try{ S.loose=await db.looseContacts(S.viewOwner); }catch(e){ S.loose=[]; } }
 const readOnly=()=> S.viewOwner!==S.me.id;
 const isAdmin=()=> S.me.role==='admin';
 
@@ -414,6 +422,7 @@ function renderLists(){
       ${ro?'':`<button class="btn" id="ls-regions">Custom lists</button>`}
       <button class="btn" id="ls-more">Export</button>
     </div>
+    ${S.loose.length?`<div class="banner warn" style="margin-bottom:10px"><b>${S.loose.length} of ${ro?'their':'your'} HubSpot contact${S.loose.length===1?' is':'s are'} not linked to a company</b>, so ${S.loose.length===1?'it is':'they are'} not in these lists and won't get emails. Link them to their company in HubSpot and they show up on the next sync. <a href="#" id="ls-loose">See who</a></div>`:''}
     <div class="filters">
       <span class="small muted" style="font-weight:700">Filter</span>
       ${sel('f-state','Any state',states.map(x=>[x,x]),f.state)}
@@ -435,6 +444,10 @@ function renderLists(){
   $('ls-more').onclick=importExportModal;
   if(!ro) $('ls-regions').onclick=regionsModal;
   $('ls-list').onclick=onListClick;
+  if($('ls-loose')) $('ls-loose').onclick=e=>{ e.preventDefault(); openModal(`<h3>Not linked to a company in HubSpot</h3>
+    <p class="small muted">Open each one in HubSpot and add their company (Associations, then Companies). They come into the toolkit on the next sync.</p>
+    <table class="t">${S.loose.map(l=>`<tr><td><b>${esc(l.name||'(no name)')}</b><div class="small muted">${esc(l.email||'no email')}</div></td><td style="text-align:right"><a class="btn sm" target="_blank" rel="noopener" href="https://app.hubspot.com/contacts/23600078/record/0-1/${encodeURIComponent(l.hubspot_id)}">Open in HubSpot</a></td></tr>`).join('')}</table>
+    <div class="row" style="margin-top:12px"><button class="btn" id="lo-x">Close</button></div>`); $('lo-x').onclick=closeModal; };
   const setF=(k,v)=>{ if(v) S.f[k]=v; else delete S.f[k]; if(k==='state') delete S.f.city; renderLists(); };
   ['state','city','type','deals','contacted','missing'].forEach(k=>{ const el=$('f-'+k); if(el) el.onchange=e=>setF(k,e.target.value); });
   $('f-sort').onchange=e=>{ S.sort=e.target.value; renderLists(); };
@@ -456,7 +469,7 @@ function coHTML(c,ks,ro){
       <span class="ct">${ks.length} contact${ks.length===1?'':'s'} ${open?'▾':'▸'}</span></div>
     ${open?`<div class="co-b">${ks.map(k=>{
       const sharedN=k.email&&groups[k.email]?groups[k.email].length:0;
-      return `<div class="ct-row${k.status==='Removed in HubSpot'?' gone':''}" data-k="${k.id}"><span class="n">${esc(fullName(k)||'(no name)')}</span>
+      return `<div class="ct-row${k.status&&k.status!=='Active'?' gone':''}" data-k="${k.id}"><span class="n">${esc(fullName(k)||'(no name)')}</span>
         <span class="e">${k.email?esc(k.email):'<span class="pill red">No email</span>'}${sharedN>1?`<span class="pill">Shared inbox · ${sharedN}</span>`:''}${k.region?`<span class="pill">${esc(k.region)}</span>`:''}${k.status&&k.status!=='Active'?`<span class="pill warn">${esc(k.status)}</span>`:''}${HUBSPOT_SYNC_LIVE&&!k.in_hubspot&&k.status!=='Removed in HubSpot'?'<span class="pill warn">Not in HubSpot</span>':''}</span>
         ${ro?'':`<span class="acts"><button class="btn sm" data-act="editk">Edit</button></span>`}</div>`;}).join('')}
       ${ro?'':`<div class="row" style="margin-top:8px"><button class="btn sm" data-act="addk">+ Contact</button><button class="btn sm" data-act="editco">Edit company</button></div>`}</div>`:''}</div>`;
@@ -543,7 +556,8 @@ function editContact(c,k){
       <div><label class="f">Title</label><input type="text" id="k-title" value="${esc(k?.title||'')}"></div>
       <div><label class="f">City</label><input type="text" id="k-city" value="${esc(k?.city||'')}"></div>
       <div><label class="f">Custom list</label><input type="text" id="k-region" list="k-regions" value="${esc(k?.region||'')}"><datalist id="k-regions">${regions.map(r=>`<option value="${esc(r)}">`).join('')}</datalist></div>
-      <div><label class="f">Status</label><select id="k-status">${['Active','Left company','Bounced','Do not email',...(k?.status==='Removed in HubSpot'?['Removed in HubSpot']:[])].map(s=>`<option ${s===(k?.status||'Active')?'selected':''}>${s}</option>`).join('')}</select></div>
+      <div><label class="f">Status</label><select id="k-status" ${k?.hs_dne==='Unsubscribed in HubSpot'?'disabled':''}>${['Active','Left company','Bounced','Do not email',...(/in HubSpot$/.test(k?.status||'')?[k.status]:[])].map(s=>`<option ${s===(k?.status||'Active')?'selected':''}>${s}</option>`).join('')}</select>
+        ${k?.hs_dne==='Unsubscribed in HubSpot'?'<div class="small muted">They unsubscribed in HubSpot, so this is locked.</div>':k?.hs_dne==='Bounced in HubSpot'?'<div class="small muted">HubSpot says their email bounced. If you know it works now, set Active.</div>':''}</div>
     </div>
     <label class="f">Notes</label><textarea id="k-notes" rows="2">${esc(k?.notes||'')}</textarea>
     <div class="row" style="margin-top:14px"><button class="btn pri" id="k-save">Save</button><button class="btn" id="k-x">Cancel</button>
@@ -648,6 +662,8 @@ async function renderCompose(){
       <div class="small muted" style="margin-bottom:6px">Pick one or more custom lists. Everyone in them is included.</div>
       <div class="row" id="cp-regions">${chip('__all','All my contacts')}${regions.map(r=>chip(r,r)).join('')}${hasNoRegion?chip('__none','Not in a list'):''}</div>
       ${S.lists.length?`<div class="small muted" style="margin:10px 0 6px">Saved filters (always current):</div><div class="row" id="cp-saved">${S.lists.map(l=>chip('sl:'+l.id,l.name)).join('')}</div>`:''}
+      ${(()=>{ const sk=allContacts().filter(k=>k.email && /in HubSpot$/.test(k.status||'') && k.status!=='Removed in HubSpot' && inRegion({regions:k.region?[k.region]:[],people:[k]})).length;
+        return sk?`<div class="small muted" style="margin-top:10px">${sk} contact${sk===1?' is':'s are'} left out because HubSpot marks them unsubscribed or bounced.</div>`:''; })()}
       <div class="banner info" style="margin:12px 0 0"><b id="cp-count">${chosen.length}</b> email address${chosen.length===1?'':'es'} selected${nShared?`, including ${nShared} shared inbox${nShared>1?'es':''}. You'll pick names for those in step 3`:''}.
         <a href="#" id="cp-toggle" style="margin-left:6px">${C.showList?'Hide list':'Review list or remove someone'}</a></div>
       ${C.showList?`<div class="row" style="margin:10px 0 8px"><input type="text" id="cp-q" class="grow" placeholder="Search to find or add anyone, even outside these lists" value="${esc(C.q)}">
@@ -695,7 +711,9 @@ async function renderCompose(){
         <div class="step"><b>3</b><span>Click Send all, or Cancel. The test drafts are deleted either way.</span></div>
         <div class="step"><b>!</b><span>First time only: if your Mac asks to let Script Editor control Microsoft Outlook, click Allow. Needs Legacy Outlook.</span></div>
       </div>
-    </div>`;
+    </div>
+    <div class="card"><h3>My recent sends</h3><div id="cp-log" class="small muted">Loading...</div></div>`;
+  drawMyLog();
   if($('cp-saved')) $('cp-saved').onclick=e=>$('cp-regions').onclick(e);
   $('cp-regions').onclick=e=>{ const b=e.target.closest('[data-region]'); if(!b) return; saveDraft(); const k=b.dataset.region;
     if(k==='__all'){ C.regions=C.regions.has('__all')?new Set():new Set(['__all']); }
@@ -876,6 +894,18 @@ async function uploadCompressed(file){
   x.drawImage(img,0,0,c.width,c.height);
   const blob=await new Promise(r=>c.toBlob(r, png?'image/png':'image/jpeg', 0.75));
   return await db.uploadImage(S.me.id, blob, png?'png':'jpg');
+}
+
+async function drawMyLog(){
+  const box=$('cp-log'); if(!box) return; let camps=[];
+  try{ camps=(await db.campaigns()).filter(c=>c.rep_id===S.me.id).slice(0,8); }catch(e){ box.textContent='Could not load.'; return; }
+  if(!$('cp-log')) return;
+  box.innerHTML=camps.length?`<table class="t">${camps.map(c=>`<tr><td>${new Date(c.created_at).toLocaleString()}</td><td>${esc(c.subject)}</td><td>${c.recipient_count} emails</td>
+    <td style="text-align:right">${c.unmarked_at?'Unmarked':c.recipient_ids?.length?`<button class="btn sm" data-unmark="${c.id}">Cancelled? Unmark</button>`:''}</td></tr>`).join('')}</table>
+    <div style="margin-top:6px">If you cancelled a script, Unmark puts those people back in "not contacted".</div>`:'No sends yet.';
+  box.onclick=async e=>{ const id=e.target.dataset.unmark; if(!id) return;
+    if(!confirm('Did you cancel this send? This puts those people back in "not contacted". Only do this if the emails did not go out.')) return;
+    try{ const n=await db.unmarkCampaign(id); await loadCompanies(); toast(`${n} contact${n===1?'':'s'} unmarked`); drawMyLog(); }catch(err){ toast('Could not unmark: '+err.message); } };
 }
 
 /* recipients are chosen per email address (inbox). Regions pull everyone in; the rep can switch single inboxes off or add extras. */
@@ -1176,8 +1206,10 @@ async function generate(){
   toast('Script downloaded. Double-click it to open in Script Editor.',4000);
   try{
     const regs=[...S.compose.regions].map(k=>k==='__all'?'All contacts':k==='__none'?'Not in a list':k.startsWith('sl:')?(S.lists.find(l=>'sl:'+l.id===k)?.name||'Saved filter'):k);
-    await db.stampSent(recips.map(k=>k.id)); await loadCompanies();
-    await db.logCampaign({rep_id:S.me.id, subject:C.subject.trim(), list_label:regs.join(', ')||'Hand picked', recipient_count:recips.length});
+    const at=new Date().toISOString(), ids=[...new Set(recips.map(k=>k.id))];
+    await db.stampSent(ids,at); await loadCompanies();
+    await db.logCampaign({rep_id:S.me.id, subject:C.subject.trim(), list_label:regs.join(', ')||'Hand picked', recipient_count:recips.length, recipient_ids:ids, stamped_at:at});
+    drawMyLog();
     const picks=Object.entries(C.inboxPick).filter(([e,ids])=>ids.length).map(([email,contact_ids])=>({rep_id:S.me.id,email,contact_ids,updated_at:new Date().toISOString()}));
     await db.savePicks(picks); picks.forEach(p=>C.lastPicks[p.email]=p.contact_ids);
   }catch(e){ console.warn('log failed',e); }
@@ -1192,7 +1224,7 @@ async function drawSyncPanel(){
   const ago=d=>{ const m=Math.round((Date.now()-Date.parse(d))/60000); return m<60?m+' min ago':Math.round(m/60)+' hr ago'; };
   const byOwner={}; un.forEach(c=>{ const k=c.hubspot_owner_email||'(no owner in HubSpot)'; byOwner[k]=(byOwner[k]||0)+1; });
   box.innerHTML=`${!last?'<div class="banner info">HubSpot sync has not run yet. It runs every hour, or press Sync now.</div>'
-    : last.ok?`<div class="banner info">Last HubSpot sync ${ago(last.ran_at)}: ${last.counts?`${last.counts.companies} companies, ${last.counts.contacts} contacts, ${last.counts.moved} moved, ${last.counts.new_contacts} new contacts, ${last.counts.removed} removed in HubSpot`:'done'}.</div>`
+    : last.ok?`<div class="banner info">Last HubSpot sync ${ago(last.ran_at)}: ${last.counts?`${last.counts.companies} companies, ${last.counts.contacts} contacts, ${last.counts.moved} moved, ${last.counts.new_contacts} new contacts, ${last.counts.removed} removed in HubSpot${last.counts.do_not_email!=null?`, ${last.counts.do_not_email} do not email, ${last.counts.no_company} with no company`:''}`:'done'}.</div>`
     : `<div class="banner err"><b>HubSpot sync stopped</b> (${ago(last.ran_at)}): ${esc(last.message||'')}</div>`}
     ${Object.keys(byOwner).length?`<div class="banner warn">${un.length} HubSpot compan${un.length>1?'ies have':'y has'} an owner with no toolkit login, so no rep sees them: ${Object.entries(byOwner).map(([e,n])=>`${esc(e)} (${n})`).join(', ')}. Add a row above if that owner is a rep.</div>`:''}
     <button class="btn pri" id="sync-now">Sync HubSpot now</button> <span class="small muted">Runs on its own every hour.</span>`;
@@ -1220,8 +1252,8 @@ async function renderAdmin(){
       <p class="small muted">To add a rep: Supabase, then Authentication, then Users, then Add user, then Create new user. Enter their email and a temporary password, and tick Auto Confirm. Give them the password. They pick their own the first time they log in. To reset a password or fully remove someone, do it there too.</p>
     </div>
     <div class="card"><h3>Send log</h3>
-      ${camps.length?`<table class="t"><tr><th>When</th><th>Rep</th><th>Subject</th><th>List</th><th>Emails</th></tr>
-      ${camps.map(c=>`<tr><td class="small">${new Date(c.created_at).toLocaleString()}</td><td>${esc(pname(c.rep_id))}</td><td>${esc(c.subject)}</td><td class="small">${esc(c.list_label||'')}</td><td>${c.recipient_count}</td></tr>`).join('')}</table>
+      ${camps.length?`<table class="t"><tr><th>When</th><th>Rep</th><th>Subject</th><th>List</th><th>Emails</th><th></th></tr>
+      ${camps.map(c=>`<tr><td class="small">${new Date(c.created_at).toLocaleString()}</td><td>${esc(pname(c.rep_id))}</td><td>${esc(c.subject)}</td><td class="small">${esc(c.list_label||'')}</td><td>${c.recipient_count}</td><td class="small">${c.unmarked_at?'Unmarked':c.recipient_ids?.length?`<button class="btn sm" data-unmark="${c.id}">Unmark</button>`:''}</td></tr>`).join('')}</table>
       <p class="small muted">This records when a script was made. Outlook doesn't report back, so it can't confirm the rep ran it.</p>`:'<p class="muted small">No sends yet.</p>'}
     </div>
     <div class="card"><h3>HubSpot owners</h3>
@@ -1233,6 +1265,8 @@ async function renderAdmin(){
     </div>`;
   drawSyncPanel();
   $('panel').onclick=async e=>{
+    if(e.target.dataset.unmark){ if(!confirm('Unmark this send? Those people go back to "not contacted". Only if the emails did not go out.')) return;
+      try{ const n=await db.unmarkCampaign(e.target.dataset.unmark); toast(`${n} unmarked`); renderAdmin(); }catch(err){ toast(err.message); } return; }
     const t=e.target;
     if(t.id==='sync-now'){ t.disabled=true; t.textContent='Syncing...';
       try{ const before=(await db.lastSyncs(1))[0]?.id; await db.requestSync();

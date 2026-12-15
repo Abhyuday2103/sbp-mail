@@ -103,7 +103,7 @@ async function sync(secret: string) {
     const r = await hs(`/crm/v3/objects/contacts/batch/read`, {
       method: "POST",
       body: JSON.stringify({
-        properties: ["firstname", "lastname", "email", "phone", "mobilephone", "jobtitle", "city", "lastmodifieddate", "notes_last_contacted"],
+        properties: ["firstname", "lastname", "email", "phone", "mobilephone", "jobtitle", "city", "lastmodifieddate", "notes_last_contacted", "hs_email_optout", "hs_email_hard_bounce_reason_enum"],
         inputs: ids.slice(i, i + 100).map((id) => ({ id })),
       }),
     });
@@ -113,12 +113,38 @@ async function sync(secret: string) {
         id: String(k.id), company_id: contactCompany.get(String(k.id)),
         firstname: p.firstname, lastname: p.lastname, email: p.email, phone: p.phone, mobilephone: p.mobilephone,
         jobtitle: p.jobtitle, city: p.city, updated: p.lastmodifieddate || k.updatedAt, last_contacted: p.notes_last_contacted,
+        optout: p.hs_email_optout, bounce: p.hs_email_hard_bounce_reason_enum,
       });
     }
   }
 
-  // 5. hand it all to the database in one go
-  return await rpc("hs_apply", { p_secret: secret, p: { owners, companies, contacts } });
+  // 5. contacts owned by toolkit reps that have no company. They are not emailed; reps just see a list to fix in HubSpot.
+  const loose: any[] = [];
+  for (let i = 0; i < mapped.length; i += 100) {
+    let next = "";
+    do {
+      const r = await hs(`/crm/v3/objects/contacts/search`, {
+        method: "POST",
+        body: JSON.stringify({
+          filterGroups: [{ filters: [
+            { propertyName: "hubspot_owner_id", operator: "IN", values: mapped.slice(i, i + 100) },
+            { propertyName: "associatedcompanyid", operator: "NOT_HAS_PROPERTY" },
+          ] }],
+          properties: ["firstname", "lastname", "email", "hubspot_owner_id"],
+          limit: 100, ...(next ? { after: next } : {}),
+        }),
+      });
+      for (const k of r.results || []) {
+        const p = k.properties || {};
+        if (!contactCompany.has(String(k.id))) loose.push({ id: String(k.id), owner_id: p.hubspot_owner_id, firstname: p.firstname, lastname: p.lastname, email: p.email });
+      }
+      next = r.paging?.next?.after || "";
+      await sleep(250);
+    } while (next);
+  }
+
+  // 6. hand it all to the database in one go
+  return await rpc("hs_apply", { p_secret: secret, p: { owners, companies, contacts, loose } });
 }
 
 /* ───────── push rep changes to HubSpot (never blanks, never deletes) ───────── */
