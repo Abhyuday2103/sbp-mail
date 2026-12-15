@@ -10,6 +10,7 @@ const LOGO_URL = SITE + 'img/sbp-logo-color.png';
 const LOGO_W = 185;                  // logo width in the signature
 let HUBSPOT_SYNC_LIVE = false;     // turns on once a HubSpot sync has worked at least once
 const SEND_GAP_SECONDS = 3;
+const HUBSPOT_BCC = 'sbp@bcc.hubspot.com'; // logs every sent email on the contact in HubSpot
 const FILE_DAYS = 3;               // attachments and their download links last this many days        // pause between sends, about 20 emails a minute
 const DEMO = new URLSearchParams(location.search).has('demo');
 
@@ -893,6 +894,7 @@ property theBody : ${asStr(body)}
 -- attachments: {file name, download link}. Links stop working ${FILE_DAYS} days after this file was made.
 set fileList to {${files.map(f=>'{'+asStr(f.name)+', '+asStr(f.url)+'}').join(', ')}}
 property gapSeconds : ${SEND_GAP_SECONDS}
+property logBcc : ${asStr(HUBSPOT_BCC)}
 property lockPath : "/tmp/sbp-mail-sending.lock"
 property staleSeconds : 180
 
@@ -928,6 +930,7 @@ on makeMsg(r, theFiles)
 	tell application "Microsoft Outlook"
 		set m to make new outgoing message with properties {subject:s, content:b}
 		make new recipient at m with properties {email address:{address:(item 4 of r), name:(item 5 of r)}}
+		if logBcc is not "" then make new bcc recipient at m with properties {email address:{address:logBcc}}
 		repeat with f in theFiles
 			make new attachment at m with properties {file:(contents of f)}
 		end repeat
