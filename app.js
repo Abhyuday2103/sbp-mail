@@ -6,8 +6,8 @@
 const SB_URL = 'https://nglfnbzfpvapoeuqayrz.supabase.co';
 const SB_KEY = 'sb_publishable_FD8MNOxsYDUhZKLXzE182A_GIJ0b_3x';
 const SITE = 'https://abhyuday2103.github.io/sbp-mail/';
-const LOGO_URL = SITE + 'img/sbp-sig-logo.png';
-const LOGO_W = 150;                  // logo width in the signature
+const LOGO_URL = SITE + 'img/sbp-logo-color.png';
+const LOGO_W = 240;                  // logo width in the signature
 let HUBSPOT_SYNC_LIVE = false;     // turns on once a HubSpot sync has worked at least once
 const SEND_GAP_SECONDS = 3;
 const FILE_DAYS = 3;               // attachments and their download links last this many days        // pause between sends, about 20 emails a minute
