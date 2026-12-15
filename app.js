@@ -7,6 +7,7 @@ const SB_URL = 'https://nglfnbzfpvapoeuqayrz.supabase.co';
 const SB_KEY = 'sb_publishable_FD8MNOxsYDUhZKLXzE182A_GIJ0b_3x';
 const SITE = 'https://abhyuday2103.github.io/sbp-mail/';
 const LOGO_URL = SITE + 'img/sbp-sig-logo.png';
+const LOGO_W = 150;                  // logo width in the signature
 let HUBSPOT_SYNC_LIVE = false;     // turns on once a HubSpot sync has worked at least once
 const SEND_GAP_SECONDS = 3;
 const FILE_DAYS = 3;               // attachments and their download links last this many days        // pause between sends, about 20 emails a minute
@@ -239,26 +240,24 @@ function renderLogin(){
 }
 
 /* ───────── profile + signature ───────── */
-function sigHTML(p){
-  const line=(lab,val)=> val?`<div style="font-size:15px;color:#8a8a8a;line-height:26px">${lab}: <span style="color:#222">${esc(val)}</span></div>`:'';
-  const extra=(p.sig_extra||'').split('\n').map(s=>s.trim()).filter(Boolean).map(s=>`<div style="font-size:13px;color:#8a8a8a;line-height:20px">${esc(s)}</div>`).join('');
-  return `<table cellpadding="0" cellspacing="0" border="0" style="font-family:Arial,Helvetica,sans-serif;border-collapse:collapse;margin-top:16px"><tr>`+
-  `<td style="padding:0 18px 0 0;vertical-align:middle;border-right:1px solid #4a6fa5"><img src="${LOGO_URL}" width="150" alt="Surfaces By Pacific" style="display:block;border:0"></td>`+
-  `<td style="padding:0 0 0 18px;vertical-align:top;font-family:Arial,Helvetica,sans-serif">`+
-  `<div style="font-size:20px;font-weight:bold;color:#3f5f8a;margin-bottom:6px">${esc(p.full_name)}</div>`+
-  `<div style="font-size:16px;color:#8a8a8a">Surfaces by Pacific - Chicago IL</div>`+
-  `<div style="font-size:12px;font-style:italic;color:#9a9a9a;margin-bottom:12px">Elevating Spaces. Enriching Lives.</div>`+
-  line('Mobile',p.mobile)+line('Office',p.office)+
-  `<div style="font-size:15px;color:#8a8a8a;line-height:26px;margin-bottom:10px">Email: <a href="mailto:${esc(p.email)}" style="color:#222;text-decoration:none">${esc(p.email)}</a></div>`+
-  extra+
-  `<div style="font-size:14px;font-weight:bold"><a href="https://surfacesbypacific.stoneprofitsweb.com" style="color:#d4691f;text-decoration:none">LIVE INVENTORY</a> <span style="color:#cccccc">|</span> <a href="https://visualizer.surfacesbypacific.com" style="color:#d4691f;text-decoration:none">VISUALIZER</a></div>`+
+function sigHTML(p){ // one fixed look for every rep, matching GG's signature; only name and numbers change
+  const row=(lab,val)=> val?`<div style="font-size:16px;line-height:28px;color:#8a8a8a">${lab}: <span style="color:#222222">${val}</span></div>`:'';
+  return `<table cellpadding="0" cellspacing="0" border="0" style="font-family:Calibri,Arial,Helvetica,sans-serif;border-collapse:collapse;margin-top:16px"><tr>`+
+  `<td style="padding:0 28px 0 0;vertical-align:middle;border-right:1px solid #c8c8c8"><img src="${LOGO_URL}" width="${LOGO_W}" alt="Surfaces by Pacific" style="display:block;border:0;width:${LOGO_W}px;height:auto"></td>`+
+  `<td style="padding:0 0 0 28px;vertical-align:top;font-family:Calibri,Arial,Helvetica,sans-serif">`+
+  `<div style="font-size:19px;font-weight:bold;color:#3f5f8a;line-height:26px">${esc(p.full_name)}</div>`+
+  `<div style="font-size:17px;color:#8a8a8a;line-height:26px;margin-top:4px">Surfaces by Pacific &ndash; Chicago IL</div>`+
+  `<div style="font-size:12px;font-style:italic;color:#9a9a9a;line-height:18px;margin-bottom:12px">Elevating Spaces. Enriching Lives.</div>`+
+  row('Mobile',esc(p.mobile))+row('Office',esc(p.office))+
+  row('Email',`<a href="mailto:${esc(p.email)}" style="color:#222222;text-decoration:none">${esc(p.email)}</a>`)+
+  `<div style="font-size:14px;font-weight:bold;letter-spacing:.5px;margin-top:10px"><a href="https://surfacesbypacific.stoneprofitsweb.com" style="color:#d4691f;text-decoration:none">LIVE INVENTORY</a> <span style="color:#d4691f">&nbsp;|&nbsp;</span> <a href="https://visualizer.surfacesbypacific.com" style="color:#d4691f;text-decoration:none">VISUALIZER</a></div>`+
   `</td></tr></table>`;
 }
 
 function renderProfile(first){
   const p=S.me;
   const body=`<h3>${first?'Welcome. Set up your profile once':'Edit profile and signature'}</h3>
-    <p class="muted small">This builds the signature on every email you send. The SBP logo is added for you.</p>
+    <p class="muted small">This builds the signature on every email you send. Every rep's signature looks the same; only your name and numbers change.</p>
     <div class="grid2">
       <div><label class="f">Full name</label><input type="text" id="pf-name" value="${esc(p.full_name||'')}"></div>
       <div class="hidden"><input type="text" id="pf-title" value="${esc(p.title||'')}"></div>
@@ -268,8 +267,7 @@ function renderProfile(first){
     <label class="f">Email</label><input type="email" value="${esc(p.email)}" disabled>
     <label class="f">${first?'Set your own password (8+ characters)':'New password (leave blank to keep yours)'}</label>
     <input type="password" id="pf-pw" autocomplete="new-password" placeholder="${first?'Your password':'Leave blank to keep it'}">
-    <label class="f">Extra signature lines (optional)</label>
-    <textarea id="pf-extra" rows="2" placeholder="Anything else from your Outlook signature, one line each">${esc(p.sig_extra||'')}</textarea>
+    <textarea id="pf-extra" class="hidden">${esc(p.sig_extra||'')}</textarea>
     <label class="f">Preview</label><div class="sigprev" id="pf-prev"></div>
     <div class="row" style="margin-top:14px"><button class="btn pri" id="pf-save">Save</button>${first?'':'<button class="btn" id="pf-cancel">Cancel</button>'}</div>`;
   const draw=()=>{ $('pf-prev').innerHTML=sigHTML({...p,full_name:$('pf-name').value,title:$('pf-title').value,mobile:$('pf-mobile').value,office:$('pf-office').value,sig_extra:$('pf-extra').value}); };
