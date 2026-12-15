@@ -69,13 +69,13 @@ async function sync(secret: string) {
         method: "POST",
         body: JSON.stringify({
           filterGroups: [{ filters: [{ propertyName: "hubspot_owner_id", operator: "IN", values: mapped.slice(i, i + 100) }] }],
-          properties: ["name", "domain", "hubspot_owner_id", "address", "city", "state", "zip"],
+          properties: ["name", "domain", "hubspot_owner_id", "address", "city", "state", "zip", "type", "num_associated_deals"],
           limit: 100, ...(next ? { after: next } : {}),
         }),
       });
       for (const c of r.results || []) {
         const p = c.properties || {};
-        companies.push({ id: String(c.id), name: p.name, domain: p.domain, owner_id: p.hubspot_owner_id, address: p.address, city: p.city, state: p.state, zip: p.zip });
+        companies.push({ id: String(c.id), name: p.name, domain: p.domain, owner_id: p.hubspot_owner_id, address: p.address, city: p.city, state: p.state, zip: p.zip, type: p.type, deals: p.num_associated_deals });
       }
       next = r.paging?.next?.after || "";
       await sleep(250); // search allows about 5 calls a second
@@ -103,7 +103,7 @@ async function sync(secret: string) {
     const r = await hs(`/crm/v3/objects/contacts/batch/read`, {
       method: "POST",
       body: JSON.stringify({
-        properties: ["firstname", "lastname", "email", "phone", "mobilephone", "jobtitle", "city", "lastmodifieddate"],
+        properties: ["firstname", "lastname", "email", "phone", "mobilephone", "jobtitle", "city", "lastmodifieddate", "notes_last_contacted"],
         inputs: ids.slice(i, i + 100).map((id) => ({ id })),
       }),
     });
@@ -112,7 +112,7 @@ async function sync(secret: string) {
       contacts.push({
         id: String(k.id), company_id: contactCompany.get(String(k.id)),
         firstname: p.firstname, lastname: p.lastname, email: p.email, phone: p.phone, mobilephone: p.mobilephone,
-        jobtitle: p.jobtitle, city: p.city, updated: p.lastmodifieddate || k.updatedAt,
+        jobtitle: p.jobtitle, city: p.city, updated: p.lastmodifieddate || k.updatedAt, last_contacted: p.notes_last_contacted,
       });
     }
   }
@@ -151,7 +151,7 @@ async function pushCompany(jwt: string, companyId: string) {
   const rows = await asRep(jwt, `companies?id=eq.${encodeURIComponent(companyId)}&select=*`);
   const c = rows?.[0];
   if (!c) return reply(404, { error: "Company not found" });
-  const p = props([["name", c.name], ["domain", c.domain]]);
+  const p = props([["name", c.name], ["domain", c.domain], ["city", c.city], ["state", c.state]]);
   if (c.hubspot_id) {
     await hs(`/crm/v3/objects/companies/${encodeURIComponent(c.hubspot_id)}`, { method: "PATCH", body: JSON.stringify({ properties: p }) });
     return reply(200, { pushed: "updated" });

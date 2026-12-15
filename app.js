@@ -84,7 +84,7 @@ const live = {
     return cos;
   },
   async saveCompany(c){
-    const row={name:c.name, norm_name:normName(c.name), domain:c.domain||null, addresses:c.addresses||[], updated_at:new Date().toISOString()};
+    const row={name:c.name, norm_name:normName(c.name), domain:c.domain||null, state:c.state||null, city:c.city||null, updated_at:new Date().toISOString()};
     if(c.id){ const {error}=await sb.from('companies').update(row).eq('id',c.id); if(error) throw error; return c.id; }
     row.owner_id=c.owner_id; row.created_by=c.owner_id;
     const {data,error}=await sb.from('companies').insert(row).select('id').single(); if(error) throw error; return data.id;
@@ -128,6 +128,11 @@ const live = {
   async pushContact(id){ return await callHubspot({action:'push',contact_id:id}); },
   async pushCompany(id){ return await callHubspot({action:'push_company',company_id:id}); },
   async unassigned(){ const {data,error}=await sb.from('companies').select('id,name,hubspot_owner_email').is('owner_id',null).not('hubspot_id','is',null).limit(2000); if(error) return []; return data; },
+  async savedLists(repId){ const {data,error}=await sb.from('saved_lists').select('*').eq('rep_id',repId).order('name'); if(error) return []; return data; },
+  async saveList(name,rules){ const {data,error}=await sb.from('saved_lists').insert({name,rules}).select('*').single(); if(error) throw error; return data; },
+  async deleteList(id){ const {error}=await sb.from('saved_lists').delete().eq('id',id); if(error) throw error; },
+  async renameList(id,name){ const {error}=await sb.from('saved_lists').update({name}).eq('id',id); if(error) throw error; },
+  async stampSent(ids){ const at=new Date().toISOString(); for(let i=0;i<ids.length;i+=200){ await sb.from('contacts').update({last_emailed_at:at}).in('id',ids.slice(i,i+200)); } },
   async allProfiles(){ const {data,error}=await sb.from('profiles').select('*').order('full_name'); if(error) throw error; return data; },
   async allCompanyCounts(){
     const cos=await fetchAll(()=>sb.from('companies').select('id,owner_id'));
@@ -152,11 +157,20 @@ const demo = (()=>{
       {id:gg,email:'manager@example.com',full_name:'Demo Manager',title:'Sales Manager',role:'admin',active:true},
       {id:'demo-rep2',email:'rep2@example.com',full_name:'Second Rep',title:'Account Manager',role:'rep',active:true}],
       companies:[], contacts:[], campaigns:[], picks:[], owner_map:[]};
-    const add=(name,people)=>{ const id=uid(); d.companies.push({id,name,norm_name:normName(name),owner_id:me,in_hubspot:false,addresses:[]});
-      people.forEach(p=>d.contacts.push({id:uid(),company_id:id,first_name:p[0],last_name:p[1],email:p[2],region:p[3],status:'Active',in_hubspot:false})); };
-    add('Lakeview Stone Works',[['Maria','Lopez','maria@lakeviewstone.example','Milwaukee'],['Tom','Reed','tom@lakeviewstone.example','Milwaukee']]);
-    add('Prairie Counters, LLC',[['Deb','','office@prairiecounters.example','Madison'],['DJ','','office@prairiecounters.example','Madison'],['Rita','Kane','office@prairiecounters.example','Madison']]);
-    add('North Shore Granite',[['','','info@northshoregranite.example','Illinois'],['Sam','Patel','sam@northshoregranite.example','Illinois']]);
+    const add=(name,people,meta)=>{ const id=uid(); d.companies.push({id,name,norm_name:normName(name),owner_id:me,in_hubspot:false,addresses:[],...(meta||{})});
+      people.forEach(p=>d.contacts.push({id:uid(),company_id:id,first_name:p[0],last_name:p[1],email:p[2],region:p[3],status:'Active',in_hubspot:false,hs_last_contacted:p[4]||null})); };
+    const ago=n=>new Date(Date.now()-n*864e5).toISOString();
+    add('Lakeview Stone Works',[['Maria','Lopez','maria@lakeviewstone.example','Milwaukee',ago(12)],['Tom','Reed','tom@lakeviewstone.example','Milwaukee',ago(200)]],{state:'WI',city:'Milwaukee',company_type:'PARTNER',num_deals:22});
+    add('Prairie Counters, LLC',[['Deb','','office@prairiecounters.example','Madison'],['DJ','','office@prairiecounters.example','Madison'],['Rita','Kane','office@prairiecounters.example','Madison']],{state:'WI',city:'Madison',company_type:'PARTNER',num_deals:3});
+    add('North Shore Granite',[['','','info@northshoregranite.example','Illinois',ago(40)],['Sam','Patel','sam@northshoregranite.example','Illinois',ago(95)]],{state:'IL',city:'Rockford',company_type:'Kitchen & Bath',num_deals:0});
+    if(new URLSearchParams(location.search).get('demo')==='big'){ // a fuller book for testing like a real rep
+      const towns=[['WI','Milwaukee'],['WI','Madison'],['WI','Appleton'],['WI','Green Bay'],['WI','Kenosha'],['Wisconsin','Oak Creek'],['IL','Rockford'],['IL','Elk Grove Village'],['IL','Springfield'],['Illinois','Schiller Park'],['MN','Minnetonka'],['MN','Saint Cloud'],['IN','Fort Wayne']];
+      const types=['PARTNER','PARTNER','PARTNER','PARTNER','Kitchen & Bath','Home Improvement Store','Builder','Designer'];
+      const first=['Alex','Brooke','Casey','Dana','Eli','Frankie','Gabe','Hana','Ivan','Jess','Kyle','Lena','Mo','Nina','Omar','Pat','Quinn','Rosa'];
+      for(let i=0;i<36;i++){ const [st,ct]=towns[i%towns.length]; const n=i%5===0?0:1+(i%4); const ppl=[];
+        for(let j=0;j<n;j++){ const f=first[(i*3+j)%first.length]; ppl.push([f,'Test'+i, (i%11===0&&j===1)?'':`${f.toLowerCase()}${i}@shop${i}.example`, '', i%3===0?null:ago((i*17+j*29)%260)]); }
+        if(i%9===4){ ppl.push(['Front','Desk',`info@shop${i}.example`,'',ago(300)]); ppl.push(['Owner','',`info@shop${i}.example`,'',ago(300)]); }
+        add(`Test Shop ${i+1} ${['Granite','Stone','Countertops','Surfaces'][i%4]}`,ppl,{state:st,city:ct,company_type:types[i%types.length],num_deals:(i*7)%60}); } }
     save(d); return d;
   }
   return {
@@ -165,8 +179,8 @@ const demo = (()=>{
     async profile(id){ return load().profiles.find(p=>p.id===id); },
     async saveProfile(id,p){ const d=load(); Object.assign(d.profiles.find(x=>x.id===id),p); save(d); },
     async companies(owner){ const d=load(); return d.companies.filter(c=>c.owner_id===owner).sort((a,b)=>a.name.localeCompare(b.name)).map(c=>({...c,contacts:d.contacts.filter(k=>k.company_id===c.id)})); },
-    async saveCompany(c){ const d=load(); if(c.id){ Object.assign(d.companies.find(x=>x.id===c.id),{name:c.name,norm_name:normName(c.name),domain:c.domain}); save(d); return c.id; }
-      const id=uid(); d.companies.push({id,name:c.name,norm_name:normName(c.name),domain:c.domain||null,owner_id:c.owner_id,in_hubspot:false,addresses:[]}); save(d); return id; },
+    async saveCompany(c){ const d=load(); if(c.id){ Object.assign(d.companies.find(x=>x.id===c.id),{name:c.name,norm_name:normName(c.name),domain:c.domain,state:c.state||null,city:c.city||null}); save(d); return c.id; }
+      const id=uid(); d.companies.push({id,name:c.name,norm_name:normName(c.name),domain:c.domain||null,state:c.state||null,city:c.city||null,owner_id:c.owner_id,in_hubspot:false,addresses:[]}); save(d); return id; },
     async deleteCompany(id){ const d=load(); d.companies=d.companies.filter(c=>c.id!==id); d.contacts=d.contacts.filter(k=>k.company_id!==id); save(d); },
     async saveContact(k){ const d=load(); const row={...k,email:k.email?lc(k.email):null}; if(k.id){ Object.assign(d.contacts.find(x=>x.id===k.id),row); save(d); return k.id; }
       row.id=uid(); row.in_hubspot=false; d.contacts.push(row); save(d); return row.id; },
@@ -182,6 +196,11 @@ const demo = (()=>{
     async signedUrl(path){ return 'https://example.com/'+encodeURIComponent(path); },
     async lastSyncs(){ return []; }, async anySyncOk(){ return false; }, async requestSync(){ throw new Error('Not in demo'); },
     async pushContact(){ return {skipped:'demo'}; }, async pushCompany(){ return {skipped:'demo'}; }, async unassigned(){ return []; },
+    async savedLists(rep){ return (load().lists||[]).filter(l=>l.rep_id===rep); },
+    async saveList(name,rules){ const d=load(); const l={id:uid(),rep_id:d.me,name,rules}; d.lists=(d.lists||[]).concat(l); save(d); return l; },
+    async deleteList(id){ const d=load(); d.lists=(d.lists||[]).filter(l=>l.id!==id); save(d); },
+    async renameList(id,name){ const d=load(); (d.lists||[]).forEach(l=>{ if(l.id===id) l.name=name; }); save(d); },
+    async stampSent(ids){ const d=load(); const at=new Date().toISOString(); d.contacts.forEach(k=>{ if(ids.includes(k.id)) k.last_emailed_at=at; }); save(d); },
     async allProfiles(){ return load().profiles; },
     async allCompanyCounts(){ const d=load(); return {cos:d.companies, ks:d.contacts}; },
     async campaigns(){ return load().campaigns; },
@@ -193,7 +212,7 @@ const demo = (()=>{
 const db = DEMO ? demo : live;
 
 /* ───────── state ───────── */
-const S = { user:null, me:null, tab:'lists', viewOwner:null, cos:[], open:{}, q:'', region:'', profiles:[],
+const S = { user:null, me:null, tab:'lists', viewOwner:null, cos:[], open:{}, q:'', region:'', profiles:[], lists:[], f:{}, sort:'name',
   compose:{ regions:new Set(), off:new Set(), extra:new Set(), showList:false, q:'', subject:'', html:'', files:[], fallback:'', inboxPick:{}, lastPicks:{} } };
 
 /* ───────── boot ───────── */
@@ -292,7 +311,7 @@ function openModal(html){ $('modal-root').innerHTML=`<div class="modal-bg" id="m
 function closeModal(){ $('modal-root').innerHTML=''; }
 
 /* ───────── main render ───────── */
-async function loadCompanies(){ S.cos=await db.companies(S.viewOwner); }
+async function loadCompanies(){ S.cos=await db.companies(S.viewOwner); try{ S.lists=await db.savedLists(S.viewOwner); }catch(e){ S.lists=[]; } }
 const readOnly=()=> S.viewOwner!==S.me.id;
 const isAdmin=()=> S.me.role==='admin';
 
@@ -319,6 +338,46 @@ function inboxGroups(list){ // email -> contacts sharing it
 }
 function regionsOf(list){ return [...new Set(list.map(k=>k.region).filter(Boolean))].sort(); }
 
+/* ───────── FILTERS ───────── */
+const STATES={alabama:'AL',alaska:'AK',arizona:'AZ',arkansas:'AR',california:'CA',colorado:'CO',connecticut:'CT',delaware:'DE',florida:'FL',georgia:'GA',hawaii:'HI',idaho:'ID',illinois:'IL',indiana:'IN',iowa:'IA',kansas:'KS',kentucky:'KY',louisiana:'LA',maine:'ME',maryland:'MD',massachusetts:'MA',michigan:'MI',minnesota:'MN',mississippi:'MS',missouri:'MO',montana:'MT',nebraska:'NE',nevada:'NV','new hampshire':'NH','new jersey':'NJ','new mexico':'NM','new york':'NY','north carolina':'NC','north dakota':'ND',ohio:'OH',oklahoma:'OK',oregon:'OR',pennsylvania:'PA','rhode island':'RI','south carolina':'SC','south dakota':'SD',tennessee:'TN',texas:'TX',utah:'UT',vermont:'VT',virginia:'VA',washington:'WA','west virginia':'WV',wisconsin:'WI',wyoming:'WY'};
+const normState=s=>{ const t=lc(s); return !t?'':(STATES[t]||t.toUpperCase().slice(0,2)); };
+const normCity=s=>String(s||'').trim().replace(/\s+/g,' ').replace(/\b\w/g,c=>c.toUpperCase());
+const TYPE_LABEL={PARTNER:'Fabricator',RESELLER:'Reseller',VENDOR:'Vendor','Vendor - Others':'Other'};
+const typeLabel=t=>TYPE_LABEL[t]||t||'';
+const coState=c=>normState(c.state||c.addresses?.[0]?.state);
+const coCity=c=>normCity(c.city||c.addresses?.[0]?.city);
+function lastTouch(k){ const a=k.hs_last_contacted?Date.parse(k.hs_last_contacted):0, b=k.last_emailed_at?Date.parse(k.last_emailed_at):0; return Math.max(a,b)||0; }
+const CONTACTED={not30:['Not contacted in 30 days',30],not60:['Not contacted in 60 days',60],not90:['Not contacted in 90 days',90],not180:['Not contacted in 6 months',180],within30:['Contacted in the last 30 days',-30]};
+const MISSING={noemail:'Contacts with no email',nocontacts:'Companies with no contacts',noaddress:'Companies with no city or state'};
+const DEALS=[1,5,10,20,50];
+function ruleCount(r){ return ['state','city','type','deals','contacted','missing'].filter(k=>r&&r[k]).length; }
+function matchCompany(c,r){
+  if(r.state && coState(c)!==r.state) return false;
+  if(r.city && coCity(c)!==r.city) return false;
+  if(r.type && c.company_type!==r.type) return false;
+  if(r.deals && (c.num_deals||0)<+r.deals) return false;
+  if(r.missing==='nocontacts' && c.contacts.length) return false;
+  if(r.missing==='noaddress' && coState(c) && coCity(c)) return false;
+  return true;
+}
+function matchContact(k,r){
+  if(r.missing==='noemail' && k.email) return false;
+  if(r.contacted){ const days=CONTACTED[r.contacted][1], t=lastTouch(k), cut=Date.now()-Math.abs(days)*864e5;
+    if(days>0 && t && t>cut) return false;     // touched recently, so not "not contacted"
+    if(days<0 && (!t || t<cut)) return false; }
+  return true;
+}
+function ruleText(r){ const p=[];
+  if(r.state) p.push(r.state); if(r.city) p.push(r.city); if(r.type) p.push(typeLabel(r.type));
+  if(r.deals) p.push(r.deals+'+ deals'); if(r.contacted) p.push(CONTACTED[r.contacted][0].toLowerCase()); if(r.missing) p.push(MISSING[r.missing].toLowerCase());
+  return p.join(' · '); }
+function sortCos(list){
+  const by={name:(a,b)=>a.c.name.localeCompare(b.c.name),
+    deals:(a,b)=>(b.c.num_deals||0)-(a.c.num_deals||0)||a.c.name.localeCompare(b.c.name),
+    stale:(a,b)=>Math.max(0,...a.c.contacts.map(lastTouch))-Math.max(0,...b.c.contacts.map(lastTouch)),
+    city:(a,b)=>(coState(a.c)+coCity(a.c)).localeCompare(coState(b.c)+coCity(b.c))||a.c.name.localeCompare(b.c.name)};
+  return list.sort(by[S.sort]||by.name); }
+
 /* ───────── LISTS ───────── */
 function renderLists(){
   const ro=readOnly(), ks=allContacts();
@@ -328,9 +387,15 @@ function renderLists(){
   const notHS=ks.filter(k=>!k.in_hubspot && !(k.email && hsEmails.has(lc(k.email))) && k.status!=='Removed in HubSpot').length;
   const regions=regionsOf(ks);
   const q=lc(S.q);
-  const vis=S.cos.map(c=>({c, ks:c.contacts.filter(k=>(!S.region||k.region===S.region) &&
+  const f=S.f, fOn=ruleCount(f)>0, contactRule=!!(f.contacted||f.missing==='noemail');
+  const vis=sortCos(S.cos.filter(c=>matchCompany(c,f)).map(c=>({c, ks:c.contacts.filter(k=>(!S.region||k.region===S.region) && matchContact(k,f) &&
       (!q || lc(c.name).includes(q) || lc(fullName(k)).includes(q) || lc(k.email).includes(q)))}))
-    .filter(x=>x.ks.length || (!S.region && (!q||lc(x.c.name).includes(q))));
+    .filter(x=>x.ks.length || (!S.region && !contactRule && (!q||lc(x.c.name).includes(q)))));
+  const states=[...new Set(S.cos.map(coState).filter(Boolean))].sort();
+  const cities=[...new Set(S.cos.filter(c=>!f.state||coState(c)===f.state).map(coCity).filter(Boolean))].sort();
+  const types=[...new Set(S.cos.map(c=>c.company_type).filter(Boolean))].sort((a,b)=>typeLabel(a).localeCompare(typeLabel(b)));
+  const nK=vis.reduce((a,x)=>a+x.ks.length,0);
+  const sel=(id,label,opts,val)=>`<select id="${id}" class="fsel ${val?'on':''}"><option value="">${label}</option>${opts.map(([v,t])=>`<option value="${esc(v)}" ${String(v)===String(val)?'selected':''}>${esc(t)}</option>`).join('')}</select>`;
   const viewSel = isAdmin() ? `<select id="ls-view" style="max-width:240px">${S.profiles.length?'':''}</select>` : '';
   $('panel').innerHTML=`
     ${ro?`<div class="banner info">You're viewing another rep's lists. Read only.</div>`:''}
@@ -349,6 +414,19 @@ function renderLists(){
       ${ro?'':`<button class="btn" id="ls-regions">Custom lists</button>`}
       <button class="btn" id="ls-more">Export</button>
     </div>
+    <div class="filters">
+      <span class="small muted" style="font-weight:700">Filter</span>
+      ${sel('f-state','Any state',states.map(x=>[x,x]),f.state)}
+      ${sel('f-city','Any city',cities.map(x=>[x,x]),f.city)}
+      ${types.length>1?sel('f-type','Any type',types.map(t=>[t,typeLabel(t)]),f.type):''}
+      ${sel('f-deals','Any deals',DEALS.map(n=>[n,n+'+ deals']),f.deals)}
+      ${sel('f-contacted','Any last contact',Object.entries(CONTACTED).map(([k,v])=>[k,v[0]]),f.contacted)}
+      ${sel('f-missing','Missing info',Object.entries(MISSING).map(([k,v])=>[k,v]),f.missing)}
+      <span class="small muted" style="font-weight:700;margin-left:8px">Sort</span>
+      <select id="f-sort" class="fsel">${[['name','Name A to Z'],['city','State, then city'],['deals','Most deals first'],['stale','Longest since contact']].map(([v,t])=>`<option value="${v}" ${S.sort===v?'selected':''}>${t}</option>`).join('')}</select>
+      ${fOn?`<button class="btn sm" id="f-clear">Clear filters</button>${ro?'':'<button class="btn sm pri" id="f-save">Save as a list</button>'}`:''}
+    </div>
+    ${fOn?`<div class="small muted" style="margin:-4px 0 10px">${vis.length} compan${vis.length===1?'y':'ies'}, ${nK} contact${nK===1?'':'s'} match: ${esc(ruleText(f))}</div>`:''}
     <div id="ls-list">${vis.length?vis.map(({c,ks})=>coHTML(c,ks,ro)).join(''):`<div class="card muted">No companies yet. Your HubSpot companies show up after the next sync, or use + Company.</div>`}</div>`;
   if(isAdmin()) fillViewSelect();
   $('ls-q').oninput=e=>{ S.q=e.target.value; const pos=e.target.selectionStart; renderLists(); $('ls-q').focus(); $('ls-q').setSelectionRange(pos,pos); };
@@ -357,6 +435,12 @@ function renderLists(){
   $('ls-more').onclick=importExportModal;
   if(!ro) $('ls-regions').onclick=regionsModal;
   $('ls-list').onclick=onListClick;
+  const setF=(k,v)=>{ if(v) S.f[k]=v; else delete S.f[k]; if(k==='state') delete S.f.city; renderLists(); };
+  ['state','city','type','deals','contacted','missing'].forEach(k=>{ const el=$('f-'+k); if(el) el.onchange=e=>setF(k,e.target.value); });
+  $('f-sort').onchange=e=>{ S.sort=e.target.value; renderLists(); };
+  if($('f-clear')) $('f-clear').onclick=()=>{ S.f={}; renderLists(); };
+  if($('f-save')) $('f-save').onclick=async()=>{ const name=prompt('Name this list (it keeps itself up to date):', ruleText(S.f)); if(!name||!name.trim()) return;
+    try{ await db.saveList(name.trim(), {...S.f}); S.lists=await db.savedLists(S.me.id); toast(`Saved "${name.trim()}". Pick it in Compose.`); }catch(e){ toast('Could not save: '+e.message); } };
 }
 async function fillViewSelect(){
   if(!S.profiles.length) S.profiles=await db.allProfiles();
@@ -368,7 +452,7 @@ function coHTML(c,ks,ro){
   const groups=inboxGroups(c.contacts);
   const open=S.open[c.id];
   return `<div class="co" data-co="${c.id}"><div class="co-h" data-act="toggle">
-      <span class="nm">${esc(c.name)}</span>${HUBSPOT_SYNC_LIVE&&!c.in_hubspot?'<span class="pill warn">Not in HubSpot</span>':''}
+      <span class="nm">${esc(c.name)}</span><span class="small muted">${esc([coCity(c),coState(c)].filter(Boolean).join(', '))}${c.company_type?' · '+esc(typeLabel(c.company_type)):''}${c.num_deals?` · ${c.num_deals} deals`:''}</span>${HUBSPOT_SYNC_LIVE&&!c.in_hubspot?'<span class="pill warn">Not in HubSpot</span>':''}
       <span class="ct">${ks.length} contact${ks.length===1?'':'s'} ${open?'▾':'▸'}</span></div>
     ${open?`<div class="co-b">${ks.map(k=>{
       const sharedN=k.email&&groups[k.email]?groups[k.email].length:0;
@@ -395,6 +479,9 @@ function regionsModal(){
     <table class="t">${names.map(r=>`<tr><td><b>${esc(r)}</b> <span class="muted small">${counts[r]} contacts</span></td>
       <td style="text-align:right;white-space:nowrap"><button class="btn sm" data-ren="${esc(r)}">Rename</button> <button class="btn sm red" data-del="${esc(r)}">Delete</button></td></tr>`).join('')}
       ${counts['']?`<tr><td class="muted">Not in a list <span class="small">${counts['']} contacts</span></td><td></td></tr>`:''}</table>
+    ${S.lists.length?`<h3 style="margin-top:16px;font-size:14px">Saved filters <span class="small muted" style="font-weight:400">(keep themselves up to date)</span></h3>
+    <table class="t">${S.lists.map(l=>`<tr><td><b>${esc(l.name)}</b><div class="small muted">${esc(ruleText(l.rules))}</div></td><td style="text-align:right;white-space:nowrap"><button class="btn sm" data-slren="${l.id}">Rename</button> <button class="btn sm red" data-sldel="${l.id}">Delete</button></td></tr>`).join('')}</table>`:''}
+    <p class="small muted" style="margin-top:12px">To make a list that updates itself, use the Filter row in Lists, then Save as a list.</p>
     <h3 style="margin-top:16px;font-size:14px">Add companies to a list</h3>
     <div class="row"><input type="text" id="rg-name" list="rg-list" placeholder="List name, new or existing" class="grow"><datalist id="rg-list">${names.map(r=>`<option value="${esc(r)}">`).join('')}</datalist></div>
     <input type="text" id="rg-q" placeholder="Search companies" style="margin-top:8px">
@@ -412,7 +499,11 @@ function regionsModal(){
   $('rg-save').onclick=()=>{ const r=$('rg-name').value.trim(); if(!r){ toast('Type a list name'); return; } if(!picked.size){ toast('Pick at least one company'); return; }
     const ids=S.cos.filter(c=>picked.has(c.id)).flatMap(c=>c.contacts.map(k=>k.id)); apply(ids,r,`${picked.size} compan${picked.size>1?'ies':'y'} added to ${r}`); };
   document.querySelector('.modal').addEventListener('click',e=>{
-    const ren=e.target.dataset.ren, del=e.target.dataset.del;
+    const ren=e.target.dataset.ren, del=e.target.dataset.del, slren=e.target.dataset.slren, sldel=e.target.dataset.sldel;
+    if(slren){ const l=S.lists.find(x=>x.id===slren); const n=prompt('Rename list to:',l.name); if(!n||!n.trim()) return;
+      db.renameList(slren,n.trim()).then(async()=>{ S.lists=await db.savedLists(S.me.id); closeModal(); regionsModal(); }).catch(err=>toast(err.message)); return; }
+    if(sldel){ const l=S.lists.find(x=>x.id===sldel); if(!confirm(`Delete the saved filter "${l.name}"? No contacts are touched.`)) return;
+      db.deleteList(sldel).then(async()=>{ S.lists=await db.savedLists(S.me.id); closeModal(); regionsModal(); }).catch(err=>toast(err.message)); return; }
     if(ren){ const n=prompt(`Rename "${ren}" to:`,ren); if(!n||!n.trim()||n.trim()===ren) return; apply(ks.filter(k=>k.region===ren).map(k=>k.id),n.trim(),'List renamed'); }
     if(del){ if(!confirm(`Delete the list "${del}"? Its ${counts[del]} contacts stay, just not in a list.`)) return; apply(ks.filter(k=>k.region===del).map(k=>k.id),null,'List deleted'); }
   });
@@ -421,6 +512,7 @@ function editCompany(c){
   openModal(`<h3>${c?'Edit company':'New company'}</h3>
     <label class="f">Company name</label><input type="text" id="co-name" value="${esc(c?.name||'')}">
     <label class="f">Website domain (optional)</label><input type="text" id="co-dom" placeholder="example.com" value="${esc(c?.domain||'')}">
+    <div class="grid2"><div><label class="f">City</label><input type="text" id="co-city" value="${esc(c?coCity(c):'')}"></div><div><label class="f">State</label><input type="text" id="co-state" maxlength="20" placeholder="WI" value="${esc(c?coState(c):'')}"></div></div>
     <div class="row" style="margin-top:14px"><button class="btn pri" id="co-save">Save</button><button class="btn" id="co-x">Cancel</button>
     ${c && !c.in_hubspot?'<button class="btn red" id="co-del" style="margin-left:auto">Delete company</button>':''}</div>`);
   $('co-x').onclick=closeModal;
@@ -429,7 +521,7 @@ function editCompany(c){
     const dupe=S.cos.find(x=>x.norm_name===normName(name) && x.id!==c?.id);
     if(dupe){ toast(`"${dupe.name}" already exists`); return; }
     let id;
-    try{ id=await db.saveCompany({id:c?.id,name,domain:$('co-dom').value.trim().replace(/^https?:\/\/(www\.)?/,'').replace(/\/.*$/,''),owner_id:S.me.id});
+    try{ id=await db.saveCompany({id:c?.id,name,city:normCity($('co-city').value),state:normState($('co-state').value),domain:$('co-dom').value.trim().replace(/^https?:\/\/(www\.)?/,'').replace(/\/.*$/,''),owner_id:S.me.id});
       closeModal(); await loadCompanies(); S.open[id]=true; renderLists(); }catch(e){ toast('Could not save: '+e.message); return; }
     toast('Saved. Updating HubSpot...');
     try{ const r=await db.pushCompany(id); toast(hubspotToast(r),4000); await loadCompanies(); renderLists(); }
@@ -555,6 +647,7 @@ async function renderCompose(){
     <div class="card"><h3>1. Who gets it</h3>
       <div class="small muted" style="margin-bottom:6px">Pick one or more custom lists. Everyone in them is included.</div>
       <div class="row" id="cp-regions">${chip('__all','All my contacts')}${regions.map(r=>chip(r,r)).join('')}${hasNoRegion?chip('__none','Not in a list'):''}</div>
+      ${S.lists.length?`<div class="small muted" style="margin:10px 0 6px">Saved filters (always current):</div><div class="row" id="cp-saved">${S.lists.map(l=>chip('sl:'+l.id,l.name)).join('')}</div>`:''}
       <div class="banner info" style="margin:12px 0 0"><b id="cp-count">${chosen.length}</b> email address${chosen.length===1?'':'es'} selected${nShared?`, including ${nShared} shared inbox${nShared>1?'es':''}. You'll pick names for those in step 3`:''}.
         <a href="#" id="cp-toggle" style="margin-left:6px">${C.showList?'Hide list':'Review list or remove someone'}</a></div>
       ${C.showList?`<div class="row" style="margin:10px 0 8px"><input type="text" id="cp-q" class="grow" placeholder="Search to find or add anyone, even outside these lists" value="${esc(C.q)}">
@@ -603,6 +696,7 @@ async function renderCompose(){
         <div class="step"><b>!</b><span>First time only: if your Mac asks to let Script Editor control Microsoft Outlook, click Allow. Needs Legacy Outlook.</span></div>
       </div>
     </div>`;
+  if($('cp-saved')) $('cp-saved').onclick=e=>$('cp-regions').onclick(e);
   $('cp-regions').onclick=e=>{ const b=e.target.closest('[data-region]'); if(!b) return; saveDraft(); const k=b.dataset.region;
     if(k==='__all'){ C.regions=C.regions.has('__all')?new Set():new Set(['__all']); }
     else { C.regions.delete('__all'); C.regions.has(k)?C.regions.delete(k):C.regions.add(k); }
@@ -793,7 +887,9 @@ function sendableInboxes(){
   });
   return Object.values(by).sort((a,b)=>a.co.localeCompare(b.co)||a.email.localeCompare(b.email));
 }
-function inRegion(b){ const R=S.compose.regions; if(R.has('__all')) return true; if(!b.regions.length) return R.has('__none'); return b.regions.some(r=>R.has(r)); }
+function inRegion(b){ const R=S.compose.regions; if(R.has('__all')) return true;
+  for(const key of R){ if(key.startsWith('sl:')){ const l=S.lists.find(x=>'sl:'+x.id===key); if(l && b.people.some(k=>matchCompany(k._co,l.rules)&&matchContact(k,l.rules))) return true; } }
+  if(!b.regions.length) return R.has('__none'); return b.regions.some(r=>R.has(r)); }
 function inboxOn(b){ const C=S.compose; return !C.off.has(b.email) && (inRegion(b) || C.extra.has(b.email)); }
 function activeAt(e){ return allContacts().filter(k=>k.email===e && (!k.status||k.status==='Active')); }
 function selectedContacts(){ const on=new Set(sendableInboxes().filter(inboxOn).map(b=>b.email)); return allContacts().filter(k=>k.email && on.has(k.email) && (!k.status||k.status==='Active')); }
@@ -1079,7 +1175,8 @@ async function generate(){
   a.download=`SBP-${today()}-${slug}.applescript`; a.click();
   toast('Script downloaded. Double-click it to open in Script Editor.',4000);
   try{
-    const regs=[...new Set(recips.map(k=>k.region).filter(Boolean))];
+    const regs=[...S.compose.regions].map(k=>k==='__all'?'All contacts':k==='__none'?'Not in a list':k.startsWith('sl:')?(S.lists.find(l=>'sl:'+l.id===k)?.name||'Saved filter'):k);
+    await db.stampSent(recips.map(k=>k.id)); await loadCompanies();
     await db.logCampaign({rep_id:S.me.id, subject:C.subject.trim(), list_label:regs.join(', ')||'Hand picked', recipient_count:recips.length});
     const picks=Object.entries(C.inboxPick).filter(([e,ids])=>ids.length).map(([email,contact_ids])=>({rep_id:S.me.id,email,contact_ids,updated_at:new Date().toISOString()}));
     await db.savePicks(picks); picks.forEach(p=>C.lastPicks[p.email]=p.contact_ids);
