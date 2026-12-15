@@ -10,7 +10,7 @@ const LOGO_URL = SITE + 'img/sbp-logo-color.png';
 const LOGO_W = 185;                  // logo width in the signature
 let HUBSPOT_SYNC_LIVE = false;     // turns on once a HubSpot sync has worked at least once
 const SEND_GAP_SECONDS = 3;
-const HUBSPOT_BCC = 'sbp@bcc.hubspot.com'; // logs every sent email on the contact in HubSpot
+const HUBSPOT_BCC = '23600078@bcc.hubspot.com'; // logs every sent email on the contact in HubSpot
 const FILE_DAYS = 3;               // attachments and their download links last this many days        // pause between sends, about 20 emails a minute
 const DEMO = new URLSearchParams(location.search).has('demo');
 
